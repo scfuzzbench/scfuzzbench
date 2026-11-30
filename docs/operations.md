@@ -80,6 +80,80 @@ stay separate from the base fuzzer's. Analysis names a series after the fuzzer
 label becomes its own series (`echidna-v2.3.1`, `echidna-2-2-6`). `RAW_LABELS=1`
 still splits every fuzzer by label.
 
+## Benchmark Requests From A Fuzzer's Pull Requests
+
+A `/benchmark` comment on a pull request in a watched fuzzer
+repository proposes a benchmark of that pull request against the fuzzer's
+baseline build, in a single run.
+
+Watching is configured in `.github/benchmark-watch.json` in this repository:
+
+```json
+{
+  "repo": "crytic/medusa",
+  "base": "medusa",
+  "build_mode": "source",
+  "baseline_ref": "master",
+  "anyone_can_request": true,
+  "defaults": { "...": "reviewed benchmark settings" }
+}
+```
+
+`build_mode` picks how an unreleased revision is built: `ci` for a fuzzer that
+publishes Actions artifacts (Echidna), `source` for one built from git
+(Medusa). Both map onto the per-variant builds the benchmark already supports,
+so watching another fuzzer is a configuration entry rather than new code.
+
+The watcher checks the past day's comments every 15 minutes, so a command
+posted before a CI artifact is ready can be picked up later. Manual dispatches
+are dry runs by default; set `dry_run` to false to file requests. It creates a
+pending issue and explicitly starts request validation, because GitHub does
+not trigger another workflow from an issue created with `GITHUB_TOKEN`.
+
+### Access control
+
+- Request policy lives **only in this repository**. The Echidna and Medusa
+  watches set `anyone_can_request: true`, so anyone with a GitHub account may
+  propose a run from a pull request comment. A watch can instead name specific
+  `requesters` or `requester_orgs` in a reviewed configuration change.
+- A comment can only *propose*. The watcher opens a request issue in the
+  `benchmark/01-pending` state and a maintainer still applies
+  `benchmark/03-approved` before anything is provisioned, so no external actor
+  gains spend authority.
+- The request issue is opened by automation, so its author association does not
+  identify the commenter. Validation verifies the source PR comment and its
+  author, then checks the policy from this repository's default branch.
+- Restricted watches verify `requester_orgs` against **public** organization
+  membership only. List private members by login in `requesters`.
+- Comment bodies are untrusted: the command grammar is strict, values are
+  re-validated by the shared request validators, and nothing reaches a shell.
+
+### Results
+
+A request is not closed when the benchmark is provisioned: the analysis and the
+run page are published later, so a link posted at that point returns 404 until
+the docs site is regenerated. The request instead moves to
+`benchmark/04-running` and stays open. After a docs deployment, every open
+request whose run page is actually reachable gets a comment with the link, moves
+to `benchmark/05-published`, and is closed.
+
+Because an externally proposed request mentions its source pull request,
+GitHub links the request issue from that pull request. The final result link
+is posted on the request issue; this repository does not need write access to
+the watched repository.
+
+### Command
+
+```text
+/benchmark
+/benchmark timeout_hours=4 instances_per_fuzzer=8
+```
+
+Only `instance_type`, `instances_per_fuzzer`, `timeout_hours` and
+`target_commit` may be overridden; every other setting comes from the reviewed
+defaults for that repository.
+
+
 ## Quick Start
 
 ```bash
