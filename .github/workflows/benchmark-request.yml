@@ -3,13 +3,19 @@ name: Benchmark Request
 on:
   issues:
     types: [opened, edited, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Request issue to validate after the watcher creates it."
+        required: true
+        type: number
 
 permissions:
   contents: read
   issues: write
 
 concurrency:
-  group: benchmark-request-${{ github.event.issue.number }}
+  group: benchmark-request-${{ github.event.issue.number || inputs.issue_number }}
   cancel-in-progress: false
 
 jobs:
@@ -56,19 +62,26 @@ jobs:
           script: |
             const owner = context.repo.owner;
             const repo = context.repo.repo;
-            const issue = context.payload.issue;
-            const issue_number = issue.number;
+            const issue_number = Number(context.payload.issue?.number || context.payload.inputs?.issue_number);
+            if (!Number.isSafeInteger(issue_number) || issue_number < 1) {
+              throw new Error("A valid request issue number is required.");
+            }
+            const issue = context.payload.issue || (await github.rest.issues.get({
+              owner, repo, issue_number,
+            })).data;
 
             const BOT_MARKER = "<!-- scfuzzbench-benchmark-request-bot -->";
             const REQ_MARKER = "scfuzzbench-benchmark-request:v1";
             const LABEL_PENDING = "benchmark/01-pending";
             const LABEL_VALIDATED = "benchmark/02-validated";
             const LABEL_APPROVED = "benchmark/03-approved";
+            const LABEL_RUNNING = "benchmark/04-running";
+            const LABEL_PUBLISHED = "benchmark/05-published";
             const STATUS_LABELS = [LABEL_PENDING, LABEL_VALIDATED, LABEL_APPROVED];
             const DEFAULT_FUZZERS = ["echidna", "medusa", "foundry", "recon-fuzzer"];
             const WATCH_CONFIG_PATH = ".github/benchmark-watch.json";
 
-            // Read the reviewed allowlist from the default branch rather than
+            // Read the reviewed request policy from the default branch rather than
             // from a checkout, so it cannot be influenced by the request.
             async function loadWatchConfig() {
               const response = await github.rest.repos.getContent({
@@ -377,12 +390,14 @@ jobs:
             await ensureLabel(LABEL_PENDING, "dff6dd", "Benchmark request created and pending JSON validation.");
             await ensureLabel(LABEL_VALIDATED, "b7eab2", "Benchmark request JSON validated by bot.");
             await ensureLabel(LABEL_APPROVED, "5ccf58", "Benchmark request approved by maintainer.");
+            await ensureLabel(LABEL_RUNNING, "fbca04", "Benchmark provisioned; awaiting published results.");
+            await ensureLabel(LABEL_PUBLISHED, "1f883d", "Benchmark results published.");
 
             // A request filed by automation on behalf of someone commenting on a
             // watched fuzzer repository carries provenance. Its author
             // association is the automation account's and says nothing about who
             // asked, so re-check the recorded requester against the same
-            // allowlist that the watcher used. Nothing here grants spend
+            // request policy that the watcher used. Nothing here grants spend
             // authority: a maintainer still applies the approval label.
             const externalProvenance = (() => {
               const match = bodyText.match(
@@ -399,49 +414,114 @@ jobs:
               }
             })();
 
+            if (bodyText.includes("scfuzzbench-external-provenance:") && !externalProvenance) {
+              await upsertBotComment("## Benchmark request rejected\n\nExternal provenance is malformed.");
+              await github.rest.issues.update({ owner, repo, issue_number, state: "closed" });
+              return;
+            }
+
             if (externalProvenance) {
               const sourceRepo = String(externalProvenance.source_repo || "");
               const requestedBy = String(externalProvenance.requested_by || "");
+              const sourcePull = Number(externalProvenance.source_pull_request);
+              const sourceCommentId = Number(externalProvenance.source_comment_id);
+              const issueAuthor = String((issue.user || {}).login || "");
+              const sourceMatch = sourceRepo.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/);
+              const sourceMarker = `scfuzzbench-external-request:v1 ${sourceRepo}#comment-${sourceCommentId}`;
+              const provenanceShapeValid = Boolean(
+                issueAuthor === "github-actions[bot]" &&
+                sourceMatch &&
+                Number.isSafeInteger(sourcePull) && sourcePull > 0 &&
+                Number.isSafeInteger(sourceCommentId) && sourceCommentId > 0 &&
+                /^[A-Za-z0-9-]{1,39}$/.test(requestedBy) &&
+                bodyText.includes(`<!-- ${sourceMarker} -->`)
+              );
+              if (!provenanceShapeValid) {
+                await upsertBotComment("## Benchmark request rejected\n\nExternal request origin is invalid.");
+                await github.rest.issues.update({ owner, repo, issue_number, state: "closed" });
+                return;
+              }
               let watchConfig = null;
               try {
                 watchConfig = await loadWatchConfig();
               } catch (e) {
                 // Fail closed: without the allowlist there is no authorization.
+                await setStatusLabel(LABEL_PENDING);
                 await upsertBotComment(
                   [
-                    "## Benchmark request rejected",
+                    "## Benchmark request paused",
                     "",
-                    `Could not read \`${WATCH_CONFIG_PATH}\` to authorize an external request: ${e.message}`,
+                    `Could not check the requester against \`${WATCH_CONFIG_PATH}\`.`,
+                    "A maintainer can save this issue to retry validation.",
                   ].join("\n")
                 );
-                await github.rest.issues.update({ owner, repo, issue_number, state: "closed" });
                 return;
               }
               const watched = (watchConfig.repositories || []).find(
                 (entry) => String(entry.repo).toLowerCase() === sourceRepo.toLowerCase()
               );
-              let allowlisted = Boolean(
-                watched &&
+              if (!watched) {
+                await upsertBotComment("## Benchmark request rejected\n\nThe source repository is not watched.");
+                await github.rest.issues.update({ owner, repo, issue_number, state: "closed" });
+                return;
+              }
+              let sourceComment, sourceIssue;
+              try {
+                ({ data: sourceComment } = await github.rest.issues.getComment({
+                  owner: sourceMatch[1], repo: sourceMatch[2], comment_id: sourceCommentId,
+                }));
+                ({ data: sourceIssue } = await github.rest.issues.get({
+                  owner: sourceMatch[1], repo: sourceMatch[2], issue_number: sourcePull,
+                }));
+              } catch (e) {
+                await setStatusLabel(LABEL_PENDING);
+                await upsertBotComment(
+                  "## Benchmark request paused\n\nCould not check the source PR comment. " +
+                  "A maintainer can save this issue to retry validation."
+                );
+                return;
+              }
+              const commentIssueUrl = `https://api.github.com/repos/${sourceRepo}/issues/${sourcePull}`;
+              const command = String(watchConfig.command || "/benchmark");
+              const carriesCommand = String(sourceComment.body || "").split(/\r?\n/).some((line) => {
+                const trimmed = line.trim();
+                return trimmed === command ||
+                  (trimmed.startsWith(command) && /\s/.test(trimmed.charAt(command.length)));
+              });
+              if (
+                String((sourceComment.user || {}).login || "").toLowerCase() !== requestedBy.toLowerCase() ||
+                String(sourceComment.issue_url || "").toLowerCase() !== commentIssueUrl.toLowerCase() ||
+                !sourceIssue.pull_request || !carriesCommand
+              ) {
+                await upsertBotComment(
+                  "## Benchmark request rejected\n\nThe source PR comment no longer matches this request. " +
+                  "Start a new request from the source PR."
+                );
+                await github.rest.issues.update({ owner, repo, issue_number, state: "closed" });
+                return;
+              }
+              let requesterAllowed = Boolean(
+                watched.anyone_can_request === true ||
                   (watched.requesters || []).some(
                     (login) => String(login).toLowerCase() === requestedBy.toLowerCase()
                   )
               );
-              if (!allowlisted && watched && /^[A-Za-z0-9-]{1,39}$/.test(requestedBy)) {
+              if (!requesterAllowed && /^[A-Za-z0-9-]{1,39}$/.test(requestedBy)) {
                 for (const org of watched.requester_orgs || []) {
                   if (await hasPublicOrgMembership(String(org), requestedBy)) {
-                    allowlisted = true;
+                    requesterAllowed = true;
                     break;
                   }
                 }
               }
-              if (!allowlisted) {
+              if (!requesterAllowed) {
                 await upsertBotComment(
                   [
                     "## Benchmark request rejected",
                     "",
-                    `\`${requestedBy || "unknown"}\` is not an allowlisted requester for \`${sourceRepo || "unknown"}\`.`,
+                    `\`${requestedBy || "unknown"}\` cannot request benchmarks for \`${sourceRepo || "unknown"}\` under the current policy.`,
                     "",
-                    "External requests are authorized by `.github/benchmark-watch.json` in this repository.",
+                    "A maintainer can change the policy in `.github/benchmark-watch.json`.",
                   ].join("\n")
                 );
                 await github.rest.issues.update({ owner, repo, issue_number, state: "closed" });
@@ -451,7 +531,7 @@ jobs:
 
             const allowedAssociations = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
             const authorAssociation = String(issue.author_association || "");
-            if (!allowedAssociations.has(authorAssociation)) {
+            if (!externalProvenance && !allowedAssociations.has(authorAssociation)) {
               await upsertBotComment(
                 [
                   "## Benchmark request rejected",
@@ -1062,7 +1142,8 @@ jobs:
             const fuzzer_env_json = fuzzer_env_json_raw.ok ? parseInnerEnvJson(fuzzer_env_json_raw.value) : ok("");
             if (!fuzzer_env_json.ok) errors.push(fuzzer_env_json.message);
 
-            const action = String(context.payload.action || "");
+            const action = context.eventName === "workflow_dispatch"
+              ? "opened" : String(context.payload.action || "");
             const labelName = context.payload.label ? String(context.payload.label.name || "") : "";
             const issueState = String(issue.state || "open");
 

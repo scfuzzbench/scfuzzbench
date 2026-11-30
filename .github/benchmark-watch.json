@@ -6,13 +6,10 @@
       "repo": "crytic/echidna",
       "base": "echidna",
       "artifact_name": "echidna-redistributable-x86_64-linux",
-      "requesters": [
-        "gustavo-grieco"
-      ],
-      "requester_orgs": [],
+      "anyone_can_request": true,
       "defaults": {
         "target_repo_url": "https://github.com/scfuzzbench/drips-fuzzing-scfuzzbench",
-        "target_commit": "c50d160ead6bf82b1d1071e853dc74da0b23f595",
+        "target_commit": "0ae8bd881e3c4f4a254f3cf92091e9997c5e88be",
         "benchmark_type": "property",
         "instance_type": "c6a.4xlarge",
         "instances_per_fuzzer": 4,
@@ -20,7 +17,7 @@
         "preliminary_interval_minutes": 60,
         "properties_path": "test/recon/Properties.sol",
         "git_token_ssm_parameter_name": "/scfuzzbench/recon/github_token",
-        "echidna_ci_token_ssm_parameter_name": "/scfuzzbench/echidna-ci-token"
+        "echidna_ci_token_ssm_parameter_name": "/scfuzzbench/echidna/actions_token"
       },
       "build_mode": "ci",
       "baseline_ref": "master"
@@ -30,13 +27,10 @@
       "base": "medusa",
       "build_mode": "source",
       "baseline_ref": "master",
-      "requesters": [],
-      "requester_orgs": [
-        "crytic"
-      ],
+      "anyone_can_request": true,
       "defaults": {
         "target_repo_url": "https://github.com/scfuzzbench/drips-fuzzing-scfuzzbench",
-        "target_commit": "c50d160ead6bf82b1d1071e853dc74da0b23f595",
+        "target_commit": "0ae8bd881e3c4f4a254f3cf92091e9997c5e88be",
         "benchmark_type": "property",
         "instance_type": "c6a.4xlarge",
         "instances_per_fuzzer": 4,

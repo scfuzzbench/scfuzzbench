@@ -5,15 +5,15 @@ A fuzzer's own pull requests are where people notice a performance or coverage
 question, so this lets them ask for a benchmark from there. The trust model is
 deliberately narrow:
 
-  * Authorization data lives in **this** repository (`.github/benchmark-watch.json`),
-    never in the watched repository. Granting someone the ability to ask for a
-    benchmark takes a reviewed pull request here.
+  * Authorization policy lives in **this** repository
+    (`.github/benchmark-watch.json`), never in the watched repository. A watch
+    can allow any GitHub commenter to propose a run or restrict requesters.
   * A comment can only *propose* a run. The watcher opens a request issue in the
     `benchmark/01-pending` state; a maintainer still applies
     `benchmark/03-approved` before anything is provisioned, so no external actor
     gains spend authority.
   * The proposing account is recorded in the issue as provenance and is
-    re-checked against the same allowlist when the request is validated. The
+    re-checked against the reviewed policy when the request is validated. The
     issue is opened by automation, so its own `author_association` says nothing
     about who asked for it and must never be treated as the authorization.
 
@@ -90,16 +90,21 @@ def load_watch_config(path: Optional[Path] = None) -> dict[str, Any]:
         if repo.lower() in seen:
             raise ConfigError(f"duplicate watched repository: {repo}")
         seen.add(repo.lower())
+        anyone_can_request = entry.get("anyone_can_request", False)
+        if not isinstance(anyone_can_request, bool):
+            raise ConfigError(f"{repo} anyone_can_request must be true or false")
         for login in entry.get("requesters", []) or []:
             if not isinstance(login, str) or not LOGIN_RE.fullmatch(login):
                 raise ConfigError(f"invalid requester login for {repo}: {login!r}")
         for org in entry.get("requester_orgs", []) or []:
             if not isinstance(org, str) or not ORG_RE.fullmatch(org):
                 raise ConfigError(f"invalid requester org for {repo}: {org!r}")
-        if not (entry.get("requesters") or entry.get("requester_orgs")):
+        if not anyone_can_request and not (
+            entry.get("requesters") or entry.get("requester_orgs")
+        ):
             raise ConfigError(
-                f"{repo} must list requesters or requester_orgs; an empty "
-                "allowlist would let anyone open benchmark requests"
+                f"{repo} must set anyone_can_request or list requesters or "
+                "requester_orgs; an empty policy cannot authorize requests"
             )
         if not isinstance(entry.get("defaults"), dict):
             raise ConfigError(f"{repo} must define a defaults object")
@@ -122,12 +127,14 @@ def authorize_requester(
 ) -> tuple[bool, str]:
     """Decide whether `login` may propose a benchmark for a watched repository.
 
-    Authorization comes only from this repository's configuration. Membership
+    Request policy comes only from this repository's configuration. Membership
     of the watched repository, and the association of the automation account
     that files the issue, are both irrelevant here.
     """
     if not isinstance(login, str) or not LOGIN_RE.fullmatch(login):
         return False, "requester login is not a valid GitHub account name"
+    if repo_config.get("anyone_can_request") is True:
+        return True, "this watched repository accepts proposals from any GitHub user"
     requesters = {
         str(item).lower() for item in repo_config.get("requesters", []) or []
     }
@@ -479,15 +486,19 @@ def resolve_comparison(
 
 
 def _github_client(token: str) -> Any:
-    """Return a `fetch(path)` calling the GitHub API with `token`."""
+    """Return a small GitHub API client authenticated with `token`."""
     import urllib.error
     import urllib.request
 
-    def fetch(path: str) -> Any:
+    def fetch(path: str, *, method: str = "GET", payload: Optional[dict] = None) -> Any:
+        data = json.dumps(payload).encode() if payload is not None else None
         request = urllib.request.Request(
             f"https://api.github.com{path}",
+            data=data,
+            method=method,
             headers={
                 "Accept": "application/vnd.github+json",
+                "Content-Type": "application/json",
                 "User-Agent": "scfuzzbench-benchmark-comment-watch",
                 "X-GitHub-Api-Version": "2022-11-28",
                 **({"Authorization": f"Bearer {token}"} if token else {}),
@@ -495,11 +506,117 @@ def _github_client(token: str) -> Any:
         )
         try:
             with urllib.request.urlopen(request, timeout=30) as response:
-                return json.load(response)
+                body = response.read()
+                return json.loads(body) if body else {}
         except (OSError, urllib.error.HTTPError, json.JSONDecodeError) as exc:
             raise CommandError(f"GitHub request failed for {path}: {exc}") from exc
 
     return fetch
+
+
+def public_org_memberships(fetch: Any, login: str) -> set[str]:
+    """List only the user's public organizations; private membership is not proof."""
+    memberships: set[str] = set()
+    for page in range(1, 101):
+        orgs = fetch(f"/users/{login}/orgs?per_page=100&page={page}")
+        if not isinstance(orgs, list):
+            raise CommandError("GitHub returned an invalid organization list")
+        memberships.update(
+            str(org.get("login", "")).lower() for org in orgs if isinstance(org, dict)
+        )
+        if len(orgs) < 100:
+            return memberships
+    raise CommandError("public organization list exceeded 100 pages")
+
+
+def existing_request_markers(fetch: Any, repository: str) -> dict[str, dict[str, Any]]:
+    """Read all bot-filed requests, including closed ones, for durable dedupe."""
+    markers: dict[str, dict[str, Any]] = {}
+    for page in range(1, 101):
+        issues = fetch(
+            f"/repos/{repository}/issues?state=all&per_page=100&page={page}"
+        )
+        if not isinstance(issues, list):
+            raise CommandError("GitHub returned an invalid request issue list")
+        for issue in issues:
+            if not isinstance(issue, dict):
+                continue
+            author = (issue.get("user") or {}).get("login", "")
+            if author != "github-actions[bot]":
+                continue
+            body = str(issue.get("body") or "")
+            for marker in re.findall(
+                rf"{re.escape(PROVENANCE_MARKER)} [A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#comment-[0-9]+",
+                body,
+            ):
+                markers[marker] = issue
+        if len(issues) < 100:
+            return markers
+    raise CommandError("request issue list exceeded 100 pages")
+
+
+def file_proposals(
+    fetch: Any, repository: str, proposals: Iterable[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Open one pending issue per source comment, even across workflow retries."""
+    if not REPO_RE.fullmatch(repository):
+        raise CommandError("request repository must be owner/name")
+    existing = existing_request_markers(fetch, repository)
+    results: list[dict[str, Any]] = []
+
+    def dispatch_validation(number: int) -> None:
+        # GITHUB_TOKEN-created issue events do not start other workflows.
+        # workflow_dispatch is the documented exception, so start validation
+        # explicitly after filing and when recovering from a failed dispatch.
+        fetch(
+            f"/repos/{repository}/actions/workflows/benchmark-request.yml/dispatches",
+            method="POST",
+            payload={"ref": "main", "inputs": {"issue_number": str(number)}},
+        )
+
+    for proposal in proposals:
+        if "skipped" in proposal:
+            results.append(proposal)
+            continue
+        marker = dedupe_key(proposal["repo"], proposal["comment_id"])
+        if marker in existing:
+            issue = existing[marker]
+            labels = {
+                label if isinstance(label, str) else str(label.get("name") or "")
+                for label in issue.get("labels", [])
+            }
+            if (
+                issue.get("state") == "open"
+                and "benchmark/01-pending" in labels
+                and isinstance(issue.get("number"), int)
+            ):
+                dispatch_validation(issue["number"])
+            results.append({"comment_id": proposal["comment_id"], "skipped": "already filed"})
+            continue
+        issue = fetch(
+            f"/repos/{repository}/issues",
+            method="POST",
+            payload={
+                "title": (
+                    f"benchmark: {proposal['repo']}#{proposal['pull_request']} "
+                    "(PR comparison)"
+                ),
+                "body": proposal["issue_body"],
+                "labels": ["benchmark/01-pending"],
+            },
+        )
+        if not isinstance(issue, dict) or not isinstance(issue.get("number"), int):
+            raise CommandError("GitHub did not return the created request issue")
+        existing[marker] = issue
+        dispatch_validation(issue["number"])
+        results.append(
+            {
+                "comment_id": proposal["comment_id"],
+                "issue": issue["number"],
+                "url": issue.get("html_url", ""),
+            }
+        )
+    return results
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -510,7 +627,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     subparsers = parser.add_subparsers(dest="command", required=True)
     subparsers.add_parser("validate-config", help="Validate the watch configuration.")
     scan = subparsers.add_parser("scan", help="Scan watched pull requests.")
-    scan.add_argument("--lookback-minutes", type=int, default=60)
+    scan.add_argument("--lookback-minutes", type=int, default=1440)
     scan.add_argument("--request-repository", default="")
     scan.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
@@ -525,14 +642,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(f"watch configuration is valid: {repos}")
         return 0
 
-    # DRAFT: the scan loop below is deliberately read-only until the request
-    # repository, token scopes and dedupe store are settled in review.
-    fetch = _github_client(os.environ.get("GITHUB_TOKEN", ""))
+    request_fetch = _github_client(os.environ.get("GITHUB_TOKEN", ""))
+    source_fetch = _github_client(
+        os.environ.get("SOURCE_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN", "")
+    )
     proposals = []
     for entry in config["repositories"]:
         proposals.extend(
             scan_repository(
-                fetch,
+                source_fetch,
                 entry,
                 command=config["command"],
                 lookback_minutes=args.lookback_minutes,
@@ -542,9 +660,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.dry_run:
         print(f"dry run: {len(proposals)} proposal(s) not filed")
         return 0
-    raise SystemExit(
-        "filing request issues is not wired up yet; run with --dry-run"
-    )
+    try:
+        filed = file_proposals(request_fetch, args.request_repository, proposals)
+    except CommandError as exc:
+        parser.exit(1, f"error: {exc}\n")
+    print(json.dumps(filed, indent=2, sort_keys=True))
+    return 0
 
 
 def scan_repository(
@@ -561,9 +682,20 @@ def scan_repository(
         dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=max(lookback_minutes, 1))
     ).strftime("%Y-%m-%dT%H:%M:%SZ")
     repo = str(repo_config["repo"])
-    comments = fetch(f"/repos/{repo}/issues/comments?since={since}&per_page=100")
+    comments: list[dict[str, Any]] = []
+    for page in range(1, 101):
+        batch = fetch(
+            f"/repos/{repo}/issues/comments?since={since}&per_page=100&page={page}"
+        )
+        if not isinstance(batch, list):
+            raise CommandError(f"GitHub returned an invalid comment list for {repo}")
+        comments.extend(batch)
+        if len(batch) < 100:
+            break
+    else:
+        raise CommandError(f"comment list exceeded 100 pages for {repo}")
     proposals: list[dict[str, Any]] = []
-    for comment in comments if isinstance(comments, list) else []:
+    for comment in comments:
         try:
             overrides = parse_command(str(comment.get("body", "")), command)
         except CommandError as exc:
@@ -572,35 +704,64 @@ def scan_repository(
         if overrides is None:
             continue
         login = str((comment.get("user") or {}).get("login", ""))
-        allowed, reason = authorize_requester(login, repo_config)
+        if not LOGIN_RE.fullmatch(login):
+            proposals.append(
+                {"comment_id": comment.get("id"), "skipped": "invalid requester login"}
+            )
+            continue
+        try:
+            orgs = (
+                public_org_memberships(fetch, login)
+                if not repo_config.get("anyone_can_request")
+                and repo_config.get("requester_orgs")
+                and login.lower()
+                not in {str(item).lower() for item in repo_config.get("requesters", [])}
+                else set()
+            )
+            allowed, reason = authorize_requester(
+                login, repo_config, org_memberships=orgs
+            )
+        except CommandError as exc:
+            proposals.append({"comment_id": comment.get("id"), "skipped": str(exc)})
+            continue
         if not allowed:
             proposals.append({"comment_id": comment.get("id"), "skipped": reason})
             continue
         issue_url = str(comment.get("issue_url", ""))
-        pull_number = int(issue_url.rsplit("/", 1)[-1] or 0)
-        issue = fetch(f"/repos/{repo}/issues/{pull_number}")
-        if not issue.get("pull_request"):
+        prefix = f"https://api.github.com/repos/{repo}/issues/"
+        number_text = issue_url.removeprefix(prefix) if issue_url.startswith(prefix) else ""
+        if not number_text.isdecimal() or not isinstance(comment.get("id"), int):
             proposals.append(
-                {"comment_id": comment.get("id"), "skipped": "not a pull request"}
+                {"comment_id": comment.get("id"), "skipped": "invalid source comment"}
             )
             continue
-        pull = fetch(f"/repos/{repo}/pulls/{pull_number}")
-        head_sha = str((pull.get("head") or {}).get("sha", ""))
-        baseline, pull_build = resolve_comparison(
-            fetch,
-            repo_config,
-            pull_request_ref=f"refs/pull/{pull_number}/head",
-            pull_request_commit=head_sha,
-        )
-        payload = build_request_payload(
-            repo_config,
-            variant_key=variant_key_for_pull_request(
-                str(repo_config["base"]), pull_number
-            ),
-            pull_request_build=pull_build,
-            baseline_build=baseline,
-            overrides=overrides,
-        )
+        pull_number = int(number_text)
+        try:
+            issue = fetch(f"/repos/{repo}/issues/{pull_number}")
+            if not issue.get("pull_request"):
+                raise CommandError("not a pull request")
+            pull = fetch(f"/repos/{repo}/pulls/{pull_number}")
+            if pull.get("state") != "open":
+                raise CommandError("pull request is not open")
+            head_sha = str((pull.get("head") or {}).get("sha", ""))
+            baseline, pull_build = resolve_comparison(
+                fetch,
+                repo_config,
+                pull_request_ref=f"refs/pull/{pull_number}/head",
+                pull_request_commit=head_sha,
+            )
+            payload = build_request_payload(
+                repo_config,
+                variant_key=variant_key_for_pull_request(
+                    str(repo_config["base"]), pull_number
+                ),
+                pull_request_build=pull_build,
+                baseline_build=baseline,
+                overrides=overrides,
+            )
+        except (CommandError, ConfigError) as exc:
+            proposals.append({"comment_id": comment.get("id"), "skipped": str(exc)})
+            continue
         proposals.append(
             {
                 "repo": repo,

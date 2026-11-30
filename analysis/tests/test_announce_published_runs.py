@@ -9,7 +9,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 from scripts import announce_published_runs as announce  # noqa: E402
 
-RUN_ID = "1770053924"
+RUN_ID = "gh-46326397745-1"
 BENCHMARK_UUID = "0123456789abcdef0123456789abcdef"
 RUN_URL = f"https://scfuzzbench.com/runs/{RUN_ID}/{BENCHMARK_UUID}/"
 
@@ -23,6 +23,7 @@ STARTED_COMMENT = "\n".join(
         f"- Benchmark UUID: `{BENCHMARK_UUID}`",
     ]
 )
+BOT_COMMENT = {"body": STARTED_COMMENT, "user": {"login": "github-actions[bot]"}}
 
 
 class RunReferenceTests(unittest.TestCase):
@@ -49,13 +50,28 @@ class RunReferenceTests(unittest.TestCase):
         newer = STARTED_COMMENT.replace(BENCHMARK_UUID, newer_uuid)
 
         reference = announce.find_run_reference(
-            [{"body": STARTED_COMMENT}, {"body": "unrelated"}, {"body": newer}]
+            [BOT_COMMENT, {"body": "unrelated"}, {"body": newer, "user": BOT_COMMENT["user"]}]
         )
 
         self.assertEqual(reference["benchmark_uuid"], newer_uuid)
 
     def test_run_page_url_is_built_from_the_reference(self):
         self.assertEqual(announce.run_page_url(RUN_ID, BENCHMARK_UUID), RUN_URL)
+
+    def test_only_real_bot_comments_can_supply_a_reference(self):
+        forged = {"body": STARTED_COMMENT, "user": {"login": "untrusted-user"}}
+        self.assertIsNone(announce.find_run_reference([forged]))
+        self.assertEqual(
+            announce.find_run_reference([forged, BOT_COMMENT])["run_id"], RUN_ID
+        )
+
+    def test_numeric_legacy_run_ids_are_still_accepted(self):
+        self.assertEqual(
+            announce.parse_run_reference(STARTED_COMMENT.replace(RUN_ID, "1770053924"))[
+                "run_id"
+            ],
+            "1770053924",
+        )
 
 
 class SelectionTests(unittest.TestCase):
@@ -75,7 +91,7 @@ class SelectionTests(unittest.TestCase):
     def test_a_request_is_announced_once_its_page_is_served(self):
         ready = self.select(
             live_urls={RUN_URL},
-            comments_by_issue={7: [{"body": STARTED_COMMENT}]},
+            comments_by_issue={7: [BOT_COMMENT]},
             issues=[{"number": 7}],
         )
 
@@ -87,7 +103,7 @@ class SelectionTests(unittest.TestCase):
         """The old behaviour closed the issue with a link that did not work."""
         ready = self.select(
             live_urls=set(),
-            comments_by_issue={7: [{"body": STARTED_COMMENT}]},
+            comments_by_issue={7: [BOT_COMMENT]},
             issues=[{"number": 7}],
         )
 
@@ -110,7 +126,7 @@ class SelectionTests(unittest.TestCase):
 
         ready = self.select(
             live_urls={RUN_URL},
-            comments_by_issue={7: [{"body": STARTED_COMMENT}], 8: [{"body": other_comment}]},
+            comments_by_issue={7: [BOT_COMMENT], 8: [{"body": other_comment, "user": BOT_COMMENT["user"]}]},
             issues=[{"number": 7}, {"number": 8}],
         )
 
@@ -124,8 +140,45 @@ class AnnouncementTests(unittest.TestCase):
         )
 
         self.assertIn(announce.BOT_MARKER, body)
+        self.assertIn(announce.PUBLISHED_MARKER, body)
         self.assertIn(RUN_URL, body)
         self.assertIn(f"- Run ID: `{RUN_ID}`", body)
+
+    def test_publication_replaces_running_label_and_is_safe_to_retry(self):
+        comments = [BOT_COMMENT]
+        posted = []
+        patches = []
+        added = []
+        removed = []
+
+        def api(path, method="GET", payload=None):
+            if path == "/repos/scfuzzbench/scfuzzbench/labels" and method == "POST":
+                return {}
+            if "/comments?" in path:
+                return list(comments)
+            if path.endswith("/comments") and method == "POST":
+                posted.append(payload["body"])
+                comments.append({"body": payload["body"], "user": BOT_COMMENT["user"]})
+                return {}
+            if path.endswith("/7/labels") and method == "POST":
+                added.append(payload)
+                return {}
+            if path.endswith("/7") and method == "PATCH":
+                patches.append(payload)
+                return {}
+            if path.endswith("/7/labels/benchmark%2F04-running") and method == "DELETE":
+                removed.append(path)
+                return {}
+            raise AssertionError(path)
+
+        ready = [{"issue": 7, "url": RUN_URL, "run_id": RUN_ID, "benchmark_uuid": BENCHMARK_UUID}]
+        announce.publish_ready(api, "scfuzzbench/scfuzzbench", ready)
+        announce.publish_ready(api, "scfuzzbench/scfuzzbench", ready)
+
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(added[0], {"labels": ["benchmark/05-published"]})
+        self.assertEqual(patches[0], {"state": "closed"})
+        self.assertEqual(len(removed), 2)
 
 
 class RequestWorkflowContractTests(unittest.TestCase):

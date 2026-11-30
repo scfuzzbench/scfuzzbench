@@ -20,14 +20,14 @@ ECHIDNA = {
     "requester_orgs": ["crytic"],
     "defaults": {
         "target_repo_url": "https://github.com/scfuzzbench/drips-fuzzing-scfuzzbench",
-        "target_commit": "c50d160ead6bf82b1d1071e853dc74da0b23f595",
+        "target_commit": "0ae8bd881e3c4f4a254f3cf92091e9997c5e88be",
         "benchmark_type": "property",
         "instance_type": "c6a.4xlarge",
         "instances_per_fuzzer": 4,
         "timeout_hours": 1,
         "properties_path": "test/recon/Properties.sol",
         "git_token_ssm_parameter_name": "/scfuzzbench/recon/github_token",
-        "echidna_ci_token_ssm_parameter_name": "/scfuzzbench/echidna-ci-token",
+        "echidna_ci_token_ssm_parameter_name": "/scfuzzbench/echidna/actions_token",
     },
 }
 BASE_BUILD = {
@@ -52,7 +52,7 @@ MEDUSA = {
     "requester_orgs": ["crytic"],
     "defaults": {
         "target_repo_url": "https://github.com/scfuzzbench/drips-fuzzing-scfuzzbench",
-        "target_commit": "c50d160ead6bf82b1d1071e853dc74da0b23f595",
+        "target_commit": "0ae8bd881e3c4f4a254f3cf92091e9997c5e88be",
         "medusa_go_version": "1.24.0",
         "medusa_go_sha256": "dea9ca38a0b852a74e81c26134671af7c0fbe65d81b0dc1c5bfe22cf7d4c8858",
     },
@@ -74,6 +74,9 @@ class ShippedConfigTests(unittest.TestCase):
         self.assertEqual(config["command"], "/benchmark")
         self.assertIsNotNone(watcher.repository_config(config, "crytic/echidna"))
         self.assertIsNone(watcher.repository_config(config, "attacker/echidna"))
+        self.assertTrue(
+            all(entry["anyone_can_request"] is True for entry in config["repositories"])
+        )
 
     def test_every_watched_repository_declares_a_usable_build_mode(self):
         config = watcher.load_watch_config()
@@ -111,7 +114,7 @@ class ShippedConfigTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            with self.assertRaisesRegex(watcher.ConfigError, "empty allowlist"):
+            with self.assertRaisesRegex(watcher.ConfigError, "empty policy"):
                 watcher.load_watch_config(path)
 
     def test_malformed_entries_are_refused(self):
@@ -139,6 +142,14 @@ class ShippedConfigTests(unittest.TestCase):
                     },
                     "invalid requester login",
                 ),
+                (
+                    {
+                        "schema_version": 1,
+                        "command": "/benchmark",
+                        "repositories": [dict(ECHIDNA, anyone_can_request="yes")],
+                    },
+                    "anyone_can_request must be true or false",
+                ),
             ):
                 with self.subTest(expected=expected):
                     path.write_text(json.dumps(bad), encoding="utf-8")
@@ -147,6 +158,15 @@ class ShippedConfigTests(unittest.TestCase):
 
 
 class AuthorizationTests(unittest.TestCase):
+    def test_explicit_open_policy_accepts_any_valid_github_user(self):
+        open_watch = dict(
+            ECHIDNA, anyone_can_request=True, requesters=[], requester_orgs=[]
+        )
+        allowed, reason = watcher.authorize_requester("drive-by", open_watch)
+
+        self.assertTrue(allowed)
+        self.assertIn("any GitHub user", reason)
+
     def test_allowlisted_login_is_authorized(self):
         allowed, reason = watcher.authorize_requester("gustavo-grieco", ECHIDNA)
 
@@ -512,10 +532,9 @@ class ReVerificationTests(unittest.TestCase):
     """The recorded requester is re-checked, not trusted because a bot filed it."""
 
     def test_provenance_requester_is_re_authorized_against_the_same_allowlist(self):
-        config = watcher.load_watch_config()
         body = ProvenanceTests().body()
         provenance = watcher.parse_provenance(body)
-        repo_config = watcher.repository_config(config, provenance["source_repo"])
+        repo_config = ECHIDNA
 
         allowed, _ = watcher.authorize_requester(
             provenance["requested_by"], repo_config
@@ -525,6 +544,186 @@ class ReVerificationTests(unittest.TestCase):
         forged = dict(provenance, requested_by="drive-by")
         allowed, _ = watcher.authorize_requester(forged["requested_by"], repo_config)
         self.assertFalse(allowed)
+
+
+class FilingTests(unittest.TestCase):
+    def test_request_is_filed_once_and_keeps_the_approval_gate(self):
+        body = ProvenanceTests().body()
+        proposal = {
+            "repo": "crytic/echidna",
+            "pull_request": 1614,
+            "comment_id": 987654321,
+            "issue_body": body,
+        }
+        issues = []
+        posts = []
+        dispatches = []
+
+        def fetch(path, *, method="GET", payload=None):
+            if path.startswith("/repos/scfuzzbench/scfuzzbench/issues?state=all"):
+                return issues
+            if path == "/repos/scfuzzbench/scfuzzbench/issues" and method == "POST":
+                posts.append(payload)
+                issues.append(
+                    {
+                        "number": 400,
+                        "body": payload["body"],
+                        "state": "open",
+                        "labels": payload["labels"],
+                        "user": {"login": "github-actions[bot]"},
+                    }
+                )
+                return {"number": 400, "html_url": "https://github.com/scfuzzbench/scfuzzbench/issues/400"}
+            if path.endswith("/actions/workflows/benchmark-request.yml/dispatches"):
+                dispatches.append(payload)
+                return {}
+            raise AssertionError(path)
+
+        first = watcher.file_proposals(fetch, "scfuzzbench/scfuzzbench", [proposal])
+        issues[0]["labels"] = ["benchmark/02-validated"]
+        second = watcher.file_proposals(fetch, "scfuzzbench/scfuzzbench", [proposal])
+
+        self.assertEqual(first[0]["issue"], 400)
+        self.assertEqual(second[0]["skipped"], "already filed")
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(
+            dispatches,
+            [{"ref": "main", "inputs": {"issue_number": "400"}}],
+        )
+        self.assertEqual(posts[0]["labels"], ["benchmark/01-pending"])
+        self.assertIn("A maintainer must still apply", posts[0]["body"])
+
+    def test_untrusted_issue_cannot_suppress_a_request(self):
+        body = ProvenanceTests().body()
+        proposal = {
+            "repo": "crytic/echidna",
+            "pull_request": 1614,
+            "comment_id": 987654321,
+            "issue_body": body,
+        }
+
+        def fetch(path, *, method="GET", payload=None):
+            if "?state=all" in path:
+                return [{"body": body, "user": {"login": "drive-by"}}]
+            if path.endswith("/actions/workflows/benchmark-request.yml/dispatches"):
+                return {}
+            if method == "POST":
+                return {"number": 401}
+            raise AssertionError(path)
+
+        result = watcher.file_proposals(fetch, "scfuzzbench/scfuzzbench", [proposal])
+        self.assertEqual(result[0]["issue"], 401)
+
+    def test_pending_request_is_dispatched_again_after_an_interrupted_run(self):
+        body = ProvenanceTests().body()
+        dispatches = []
+
+        def fetch(path, *, method="GET", payload=None):
+            if "?state=all" in path:
+                return [{
+                    "number": 400,
+                    "body": body,
+                    "state": "open",
+                    "labels": ["benchmark/01-pending"],
+                    "user": {"login": "github-actions[bot]"},
+                }]
+            if path.endswith("/actions/workflows/benchmark-request.yml/dispatches"):
+                dispatches.append(payload)
+                return {}
+            raise AssertionError(path)
+
+        result = watcher.file_proposals(fetch, "scfuzzbench/scfuzzbench", [{
+            "repo": "crytic/echidna",
+            "pull_request": 1614,
+            "comment_id": 987654321,
+            "issue_body": body,
+        }])
+        self.assertEqual(result[0]["skipped"], "already filed")
+        self.assertEqual(dispatches[0]["inputs"]["issue_number"], "400")
+
+
+class ScanningTests(unittest.TestCase):
+    def test_open_watch_does_not_require_org_membership(self):
+        comment = {
+            "id": 1234,
+            "body": "/benchmark",
+            "user": {"login": "independent-contributor"},
+            "issue_url": "https://api.github.com/repos/crytic/medusa/issues/512",
+        }
+        fetch = FakeGitHub(
+            {
+                "/repos/crytic/medusa/issues/comments?since=": [comment],
+                "/repos/crytic/medusa/issues/512": {"pull_request": {"url": "pr"}},
+                "/repos/crytic/medusa/pulls/512": {
+                    "state": "open", "head": {"sha": MEDUSA_PR["git_commit"]}
+                },
+                "/repos/crytic/medusa/commits/master": {
+                    "sha": MEDUSA_BASELINE["git_commit"]
+                },
+                "/repos/crytic/medusa/commits/refs/pull/512/head": {
+                    "sha": MEDUSA_PR["git_commit"]
+                },
+            }
+        )
+        open_watch = dict(
+            MEDUSA, anyone_can_request=True, requesters=[], requester_orgs=[]
+        )
+
+        proposals = watcher.scan_repository(
+            fetch, open_watch, command="/benchmark", lookback_minutes=60
+        )
+
+        self.assertEqual(proposals[0]["requested_by"], "independent-contributor")
+        self.assertFalse(any(path.startswith("/users/") for path in fetch.calls))
+
+    def test_public_crytic_member_can_request_a_medusa_comparison(self):
+        comment = {
+            "id": 1234,
+            "body": "/benchmark",
+            "user": {"login": "medusa-contributor"},
+            "issue_url": "https://api.github.com/repos/crytic/medusa/issues/512",
+        }
+        fetch = FakeGitHub(
+            {
+                "/repos/crytic/medusa/issues/comments?since=": [comment],
+                "/users/medusa-contributor/orgs?": [{"login": "crytic"}],
+                "/repos/crytic/medusa/issues/512": {"pull_request": {"url": "pr"}},
+                "/repos/crytic/medusa/pulls/512": {
+                    "state": "open", "head": {"sha": MEDUSA_PR["git_commit"]}
+                },
+                "/repos/crytic/medusa/commits/master": {
+                    "sha": MEDUSA_BASELINE["git_commit"]
+                },
+                "/repos/crytic/medusa/commits/refs/pull/512/head": {
+                    "sha": MEDUSA_PR["git_commit"]
+                },
+            }
+        )
+
+        proposals = watcher.scan_repository(
+            fetch, MEDUSA, command="/benchmark", lookback_minutes=60
+        )
+
+        self.assertEqual(len(proposals), 1)
+        self.assertNotIn("skipped", proposals[0])
+        self.assertEqual(proposals[0]["requested_by"], "medusa-contributor")
+        self.assertIn("medusa-pr-512", proposals[0]["issue_body"])
+
+
+class WorkflowDispatchContractTests(unittest.TestCase):
+    def test_actions_token_created_issues_receive_explicit_validation(self):
+        # GitHub suppresses ordinary workflow triggers from GITHUB_TOKEN writes.
+        watcher_workflow = (
+            REPO_ROOT / ".github" / "workflows" / "benchmark-comment-watch.yml"
+        ).read_text(encoding="utf-8")
+        request_workflow = (
+            REPO_ROOT / ".github" / "workflows" / "benchmark-request.yml"
+        ).read_text(encoding="utf-8")
+
+        self.assertIn("actions: write", watcher_workflow)
+        self.assertIn("workflow_dispatch:", request_workflow)
+        self.assertIn("context.payload.inputs?.issue_number", request_workflow)
+        self.assertIn("watched.anyone_can_request === true", request_workflow)
 
 
 if __name__ == "__main__":

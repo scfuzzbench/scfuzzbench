@@ -1,7 +1,7 @@
 name: Benchmark Comment Watch
 
-# DRAFT. Polls the pull requests of watched fuzzer repositories for a
-# `/benchmark` comment and, for an allowlisted requester, opens a benchmark
+# Polls the pull requests of watched fuzzer repositories for a
+# `/benchmark` comment and, when its requester policy permits, opens a benchmark
 # request issue here in the `benchmark/01-pending` state.
 #
 # This grants no spend authority: a maintainer still applies
@@ -20,7 +20,7 @@ on:
       lookback_minutes:
         description: "How far back to scan for comments."
         required: false
-        default: "60"
+        default: "1440"
       dry_run:
         description: "Resolve and report without opening any issue."
         required: false
@@ -39,9 +39,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Opening the request issue, and acknowledging on the source pull
-      # request, are the only writes this workflow performs.
+      # Open the request issue and dispatch its validation workflow.
       issues: write
+      # GITHUB_TOKEN issue events cannot trigger Benchmark Request, so the
+      # watcher dispatches its validation workflow after creating an issue.
+      actions: write
     steps:
       - name: Checkout (tarball)
         timeout-minutes: 5
@@ -68,14 +70,16 @@ jobs:
 
       - name: Scan watched pull requests
         env:
-          # Reading public watched repositories and opening issues here. A PAT
-          # is only required to verify org membership for `requester_orgs`.
-          GITHUB_TOKEN: ${{ secrets.BENCHMARK_WATCH_TOKEN || github.token }}
-          LOOKBACK_MINUTES: ${{ inputs.lookback_minutes || '60' }}
-          # Empty on a schedule; only an explicit "false" from a manual run
-          # leaves dry-run mode. GitHub coerces null and false alike, so the
-          # decision is made in the shell rather than in an expression.
+          # Use the repository's Actions identity so request provenance can
+          # verify that the issue came from this trusted watcher.
+          GITHUB_TOKEN: ${{ github.token }}
+          # An optional read token can raise rate limits for the public source
+          # repositories; it is never used to create request issues here.
+          SOURCE_GITHUB_TOKEN: ${{ secrets.BENCHMARK_WATCH_TOKEN || github.token }}
+          LOOKBACK_MINUTES: ${{ inputs.lookback_minutes || '1440' }}
+          # Manual dispatch defaults to dry-run; schedules file requests.
           DRY_RUN: ${{ inputs.dry_run }}
+          EVENT_NAME: ${{ github.event_name }}
           REQUEST_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -83,7 +87,7 @@ jobs:
             --lookback-minutes "${LOOKBACK_MINUTES}"
             --request-repository "${REQUEST_REPOSITORY}"
           )
-          if [[ "${DRY_RUN:-}" != "false" ]]; then
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${DRY_RUN:-}" != "false" ]]; then
             scan_args+=(--dry-run)
           fi
           python3 scripts/external_benchmark_requests.py scan "${scan_args[@]}"
