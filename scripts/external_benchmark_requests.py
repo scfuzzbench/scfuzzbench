@@ -207,11 +207,7 @@ BUILD_MODES = {
             "commit": "echidna_ci_commit",
         },
         "repo_field": "echidna_ci_repo",
-        # Reviewed defaults this mode needs, copied verbatim from config.
-        "extra_defaults": (
-            "echidna_ci_token_ssm_parameter_name",
-            "echidna_ci_token_kms_key_arn",
-        ),
+        "extra_defaults": (),
     },
     "source": {
         "bases": {"medusa"},
@@ -301,7 +297,7 @@ def build_request_payload(
     }
     for field, request_key in descriptor["run_level"].items():
         payload[request_key] = base_build[field]
-    # Carry the reviewed extras this build mode needs (tokens, toolchain pins).
+    # Carry reviewed toolchain pins this build mode needs.
     for key in descriptor["extra_defaults"]:
         if defaults.get(key):
             payload[key] = defaults[key]

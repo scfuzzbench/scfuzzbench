@@ -27,7 +27,6 @@ ECHIDNA = {
         "timeout_hours": 1,
         "properties_path": "test/recon/Properties.sol",
         "git_token_ssm_parameter_name": "/scfuzzbench/recon/github_token",
-        "echidna_ci_token_ssm_parameter_name": "/scfuzzbench/echidna/actions_token",
     },
 }
 BASE_BUILD = {
@@ -274,6 +273,7 @@ class RequestBuildingTests(unittest.TestCase):
         variants = validate_fuzzer_variants(payload["fuzzer_variants"])
 
         self.assertEqual(variants[0]["ci"]["commit"], PR_COMMIT)
+        self.assertNotIn("echidna_ci_token_ssm_parameter_name", payload)
         self.assertTrue(
             all(key in payload["fuzzers"] for key in (v["key"] for v in variants))
         )

@@ -527,11 +527,11 @@ class VariantProvisioningContractTests(unittest.TestCase):
             "base64encode(local.instance_echidna_ci[instance_key].commit)",
             self.main,
         )
-        # Repository and token values stay run-level, but only CI-resolved
+        # Repository and cache values stay run-level, but only CI-resolved
         # instances receive them. Otherwise a release variant selects CI mode.
         for value in (
             "var.echidna_ci_repo",
-            "var.echidna_ci_token_ssm_parameter_name",
+            "var.echidna_ci_artifact_bucket",
         ):
             with self.subTest(value=value):
                 self.assertIn(

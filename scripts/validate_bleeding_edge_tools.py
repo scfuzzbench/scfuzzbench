@@ -38,7 +38,7 @@ def github_repo_path(repo_url: str) -> str:
     return f"{match.group('owner')}/{match.group('repo')}"
 
 
-def fetch_json(url: str) -> Any:
+def fetch_json(url: str, *, token: str | None = None) -> Any:
     request = urllib.request.Request(
         url,
         headers={
@@ -49,11 +49,13 @@ def fetch_json(url: str) -> Any:
     )
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme == "https" and parsed.netloc == "api.github.com":
-        token = os.environ.get("GITHUB_TOKEN", "").strip() or os.environ.get("GH_TOKEN", "").strip()
-        if token:
+        github_token = token if token is not None else (
+            os.environ.get("GITHUB_TOKEN", "").strip() or os.environ.get("GH_TOKEN", "").strip()
+        )
+        if github_token:
             # This helper also fetches Go metadata. Send credentials only to
             # GitHub's HTTPS API, and never forward them on an HTTP redirect.
-            request.add_unredirected_header("Authorization", f"Bearer {token}")
+            request.add_unredirected_header("Authorization", f"Bearer {github_token}")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             value = json.load(response)
@@ -62,8 +64,8 @@ def fetch_json(url: str) -> Any:
     return value
 
 
-def github_json(url: str) -> dict[str, Any]:
-    value = fetch_json(url)
+def github_json(url: str, *, token: str | None = None) -> dict[str, Any]:
+    value = fetch_json(url, token=token)
     if not isinstance(value, dict):
         raise ValidationError(f"GitHub metadata response was not an object: {url}")
     return value
@@ -76,6 +78,7 @@ def validate_echidna_artifact(
     artifact_name: str,
     artifact_sha256: str,
     expected_commit: str,
+    token: str | None = None,
 ) -> dict[str, str]:
     repo_path = github_repo_path(repo_url)
     if not run_id.isdigit() or int(run_id) <= 0:
@@ -91,7 +94,7 @@ def validate_echidna_artifact(
         )
 
     api_base = f"https://api.github.com/repos/{repo_path}"
-    run = github_json(f"{api_base}/actions/runs/{run_id}")
+    run = github_json(f"{api_base}/actions/runs/{run_id}", token=token)
     resolved_repo = str((run.get("repository") or {}).get("full_name") or "")
     resolved_commit = str(run.get("head_sha") or "").lower()
     expected_commit = expected_commit.lower()
@@ -108,7 +111,8 @@ def validate_echidna_artifact(
 
     encoded_name = urllib.parse.quote(artifact_name, safe="")
     artifacts = github_json(
-        f"{api_base}/actions/runs/{run_id}/artifacts?name={encoded_name}&per_page=100"
+        f"{api_base}/actions/runs/{run_id}/artifacts?name={encoded_name}&per_page=100",
+        token=token,
     )
     matches = [
         item
@@ -144,6 +148,9 @@ def validate_echidna_artifact(
     artifact_id = str(artifact.get("id") or "")
     if not artifact_id.isdigit():
         raise ValidationError("Echidna artifact metadata is missing a numeric ID")
+    artifact_size = artifact.get("size_in_bytes")
+    if not isinstance(artifact_size, int) or not 0 < artifact_size <= 536_870_912:
+        raise ValidationError("Echidna artifact size is outside the allowed range")
 
     return {
         "repository": repo_path,
@@ -152,6 +159,7 @@ def validate_echidna_artifact(
         "artifact_id": artifact_id,
         "artifact_name": artifact_name,
         "artifact_digest": expected_digest,
+        "artifact_size": str(artifact_size),
         "expires_at": expires_at,
     }
 
@@ -314,6 +322,11 @@ def main() -> int:
     parser.add_argument("--echidna-ci-artifact-sha256", default="")
     parser.add_argument("--echidna-ci-commit", default="")
     parser.add_argument(
+        "--skip-echidna",
+        action="store_true",
+        help="Defer Echidna validation to private-cache acquisition in admission.",
+    )
+    parser.add_argument(
         "--fuzzer-variants-json",
         default="",
         help="Fuzzer variants; every variant CI build is verified too.",
@@ -327,7 +340,9 @@ def main() -> int:
 
     results: dict[str, dict[str, Any]] = {}
     try:
-        if args.echidna_ci_repo:
+        if args.skip_echidna:
+            pass
+        elif args.echidna_ci_repo:
             results["echidna"] = validate_echidna_artifact(
                 repo_url=args.echidna_ci_repo,
                 run_id=args.echidna_ci_run_id,

@@ -59,7 +59,8 @@ Environment variables:
 - CI artifact mode (all required together): `ECHIDNA_CI_REPO`,
   `ECHIDNA_CI_RUN_ID`, `ECHIDNA_CI_ARTIFACT_NAME`,
   `ECHIDNA_CI_ARTIFACT_SHA256`, `ECHIDNA_CI_COMMIT`
-- CI artifact authentication: `ECHIDNA_CI_TOKEN_SSM_PARAMETER` (cloud) or
+- CI artifact source: `ECHIDNA_CI_ARTIFACT_BUCKET` and
+  `ECHIDNA_CI_ARTIFACT_KEY` (cloud, set by infrastructure), or
   `ECHIDNA_CI_TOKEN` (local only; never pass it as a Terraform variable)
 - `ECHIDNA_CONFIG` or `ECHIDNA_TARGET` (required; add `ECHIDNA_CONTRACT` if needed)
 - `ECHIDNA_WORKERS`, `ECHIDNA_TEST_MODE`, `ECHIDNA_EXTRA_ARGS`
@@ -67,9 +68,10 @@ Environment variables:
 - `ECHIDNA_RTS_ARGS` (optional; defaults to `-A1g`; set to empty to disable RTS args)
 
 Notes:
-- CI artifact mode verifies run/commit/artifact metadata, expiry, archive and
-  binary digests, safe extraction, and Linux x86-64 ELF identity. It installs
-  the canonical `echidna` command without a legacy alias and records
+- Cloud CI artifact mode downloads only from the private verified cache and
+  rechecks provenance and ZIP digest. Local mode downloads from GitHub. Both
+  check safe extraction and Linux x86-64 ELF identity. The installer creates
+  the canonical `echidna` command without a legacy alias and writes
   `tool_provenance.json`.
 - In `property` mode, the runner rewrites `prefix: "invariant_"` to `prefix: "echidna_"` inside the config file so global properties are treated like assertions.
 - The runner passes `--shrink-limit 1` by default, overriding `shrinkLimit` in target configs so shrinking cannot consume a large part of the campaign budget. Set one integer in `[0, 9223372036854775807]` in `ECHIDNA_EXTRA_ARGS` for an explicit operator override on the pinned amd64 runner. Extra arguments support shell-style quoting, but are parsed without shell evaluation. A bare `--` option terminator is rejected so the runner's appended arguments remain effective.

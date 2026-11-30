@@ -12,7 +12,6 @@ locals {
     var.echidna_ci_artifact_name,
     var.echidna_ci_artifact_sha256,
     var.echidna_ci_commit,
-    var.echidna_ci_token_ssm_parameter_name,
   ]
   echidna_ci_input_count = length(compact(local.echidna_ci_inputs))
   echidna_ci_enabled     = local.echidna_ci_input_count > 0
@@ -126,7 +125,6 @@ locals {
     echidna_ci_artifact          = var.echidna_ci_artifact_name
     echidna_ci_sha256            = lower(var.echidna_ci_artifact_sha256)
     echidna_ci_commit            = lower(var.echidna_ci_commit)
-    echidna_ci_token_kms_key_arn = var.echidna_ci_token_kms_key_arn
     medusa_version               = local.medusa_source_enabled ? "" : var.medusa_version
     medusa_git_repo              = var.medusa_git_repo
     medusa_git_ref               = var.medusa_git_ref
@@ -310,9 +308,9 @@ locals {
     }
   }
 
-  # A variant may pin its own Echidna CI build. Repository and token parameter
-  # values stay run-level, but are injected only into instances resolved to CI
-  # mode so release variants do not accidentally select the CI installer.
+  # A variant may pin its own Echidna CI build. Repository and private cache
+  # identity are injected only into instances resolved to CI mode so release
+  # variants do not accidentally select the CI installer.
   variant_ci_by_key = {
     for variant in var.fuzzer_variants :
     variant.key => variant.ci if variant.ci != null
@@ -338,6 +336,20 @@ locals {
           commit          = var.echidna_ci_commit
       })
     )
+  }
+  # Instances of one fuzzer revision share one cache identity. A separate
+  # profile per selected revision limits each instance to its own archive.
+  echidna_ci_by_fuzzer_key_grouped = {
+    for instance_key, ci in local.instance_echidna_ci :
+    local.instance_map[instance_key].fuzzer.key => ci...
+    if ci.run_id != ""
+  }
+  echidna_ci_by_fuzzer_key = {
+    for key, group in local.echidna_ci_by_fuzzer_key_grouped : key => group[0]
+  }
+  echidna_ci_iam_name_by_key = {
+    for key in keys(local.echidna_ci_by_fuzzer_key) :
+    key => "scfuzzbench-${substr(local.run_name_token, 0, 10)}-${local.run_name_hash}-ci-${substr(key, 0, 8)}-${substr(sha1(key), 0, 8)}-${random_id.suffix.hex}"
   }
   variant_source_by_key = {
     for variant in var.fuzzer_variants :
@@ -419,8 +431,12 @@ locals {
         echidna_ci_artifact_name_b64   = base64encode(local.instance_echidna_ci[instance_key].artifact_name)
         echidna_ci_artifact_sha256_b64 = base64encode(local.instance_echidna_ci[instance_key].artifact_sha256)
         echidna_ci_commit_b64          = base64encode(local.instance_echidna_ci[instance_key].commit)
-        echidna_ci_token_ssm_parameter_name_b64 = base64encode(
-          local.instance_echidna_ci[instance_key].run_id != "" ? var.echidna_ci_token_ssm_parameter_name : ""
+        echidna_ci_artifact_bucket_b64 = base64encode(
+          local.instance_echidna_ci[instance_key].run_id != "" ? var.echidna_ci_artifact_bucket : ""
+        )
+        echidna_ci_artifact_key_b64 = base64encode(
+          local.instance_echidna_ci[instance_key].run_id != "" ?
+          "echidna-ci-artifacts/${local.instance_echidna_ci[instance_key].run_id}/${lower(local.instance_echidna_ci[instance_key].artifact_sha256)}/archive.zip" : ""
         )
         medusa_version_b64 = base64encode(local.instance_tool_version[instance_key]["medusa"])
         medusa_git_repo_b64 = base64encode(
@@ -620,10 +636,9 @@ resource "aws_s3_bucket_versioning" "logs" {
 }
 
 locals {
-  bucket_name                        = var.existing_bucket_name != "" ? var.existing_bucket_name : try(aws_s3_bucket.logs[0].bucket, "")
-  git_token_ssm_parameter_arn        = var.git_token_ssm_parameter_name != "" ? "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${trimprefix(var.git_token_ssm_parameter_name, "/")}" : ""
-  echidna_ci_token_ssm_parameter_arn = var.echidna_ci_token_ssm_parameter_name != "" ? "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${trimprefix(var.echidna_ci_token_ssm_parameter_name, "/")}" : ""
-  ssm_parameter_arns                 = compact([local.git_token_ssm_parameter_arn])
+  bucket_name                 = var.existing_bucket_name != "" ? var.existing_bucket_name : try(aws_s3_bucket.logs[0].bucket, "")
+  git_token_ssm_parameter_arn = var.git_token_ssm_parameter_name != "" ? "arn:aws:ssm:${var.aws_region}:${data.aws_caller_identity.current.account_id}:parameter/${trimprefix(var.git_token_ssm_parameter_name, "/")}" : ""
+  ssm_parameter_arns          = compact([local.git_token_ssm_parameter_arn])
 }
 
 resource "tls_private_key" "ssh" {
@@ -770,60 +785,41 @@ resource "aws_iam_instance_profile" "fuzzer" {
 }
 
 resource "aws_iam_role" "echidna_ci" {
-  count = local.echidna_ci_selected ? 1 : 0
+  for_each = local.echidna_ci_by_fuzzer_key
 
-  name               = "${local.name_prefix}-echidna-ci-role-${random_id.suffix.hex}"
+  name               = local.echidna_ci_iam_name_by_key[each.key]
   assume_role_policy = data.aws_iam_policy_document.assume_role.json
   tags               = local.tags
 }
 
 data "aws_iam_policy_document" "echidna_ci_access" {
-  count = local.echidna_ci_selected ? 1 : 0
+  for_each = local.echidna_ci_by_fuzzer_key
 
   source_policy_documents = [data.aws_iam_policy_document.s3_access.json]
 
   statement {
-    sid       = "ReadExactEchidnaToken"
-    actions   = ["ssm:GetParameter"]
-    resources = [local.echidna_ci_token_ssm_parameter_arn]
-  }
-
-  dynamic "statement" {
-    for_each = var.echidna_ci_token_kms_key_arn == "" ? [] : [var.echidna_ci_token_kms_key_arn]
-
-    content {
-      sid       = "DecryptExactEchidnaTokenKey"
-      actions   = ["kms:Decrypt"]
-      resources = [statement.value]
-
-      condition {
-        test     = "StringEquals"
-        variable = "kms:EncryptionContext:PARAMETER_ARN"
-        values   = [local.echidna_ci_token_ssm_parameter_arn]
-      }
-
-      condition {
-        test     = "StringEquals"
-        variable = "kms:ViaService"
-        values   = ["ssm.${var.aws_region}.amazonaws.com"]
-      }
-    }
+    sid     = "ReadVerifiedEchidnaArchives"
+    actions = ["s3:GetObject"]
+    resources = [
+      "arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${each.value.run_id}/${lower(each.value.artifact_sha256)}/archive.zip",
+      "arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${each.value.run_id}/${lower(each.value.artifact_sha256)}/provenance.json",
+    ]
   }
 }
 
 resource "aws_iam_role_policy" "echidna_ci_access" {
-  count = local.echidna_ci_selected ? 1 : 0
+  for_each = local.echidna_ci_by_fuzzer_key
 
-  name   = "${local.name_prefix}-echidna-ci-${random_id.suffix.hex}"
-  role   = aws_iam_role.echidna_ci[0].id
-  policy = data.aws_iam_policy_document.echidna_ci_access[0].json
+  name   = local.echidna_ci_iam_name_by_key[each.key]
+  role   = aws_iam_role.echidna_ci[each.key].id
+  policy = data.aws_iam_policy_document.echidna_ci_access[each.key].json
 }
 
 resource "aws_iam_instance_profile" "echidna_ci" {
-  count = local.echidna_ci_selected ? 1 : 0
+  for_each = local.echidna_ci_by_fuzzer_key
 
-  name = "${local.name_prefix}-echidna-ci-profile-${random_id.suffix.hex}"
-  role = aws_iam_role.echidna_ci[0].name
+  name = local.echidna_ci_iam_name_by_key[each.key]
+  role = aws_iam_role.echidna_ci[each.key].name
   tags = local.tags
 }
 
@@ -865,7 +861,7 @@ resource "aws_instance" "fuzzer" {
     each.value.fuzzer.base == "echidna" &&
     local.echidna_ci_selected &&
     local.instance_echidna_ci[each.key].run_id != ""
-    ? aws_iam_instance_profile.echidna_ci[0].name
+    ? aws_iam_instance_profile.echidna_ci[each.value.fuzzer.key].name
     : aws_iam_instance_profile.fuzzer.name
   )
   instance_initiated_shutdown_behavior = "terminate"
@@ -905,7 +901,7 @@ resource "aws_instance" "fuzzer" {
 
     precondition {
       condition     = local.echidna_ci_input_count == 0 || local.echidna_ci_input_count == length(local.echidna_ci_inputs)
-      error_message = "Echidna CI artifact mode requires repo, run ID, artifact name, artifact SHA-256, full commit, and token SSM parameter together."
+      error_message = "Echidna CI artifact mode requires repo, run ID, artifact name, artifact SHA-256, and full commit together."
     }
 
     precondition {
@@ -919,8 +915,8 @@ resource "aws_instance" "fuzzer" {
     }
 
     precondition {
-      condition     = var.echidna_ci_token_kms_key_arn == "" || local.echidna_ci_enabled
-      error_message = "echidna_ci_token_kms_key_arn is valid only with Echidna CI artifact mode."
+      condition     = !local.echidna_ci_selected || (var.echidna_ci_artifact_bucket != "" && var.echidna_ci_artifact_bucket != local.bucket_name)
+      error_message = "Echidna CI mode requires a separate private artifact bucket."
     }
 
     precondition {

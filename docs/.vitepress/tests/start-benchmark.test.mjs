@@ -7,8 +7,6 @@ import { renderToString } from "@vue/server-renderer";
 
 let server;
 let component;
-let defaults;
-const VERIFIED_PARAMETER = "/scfuzzbench/test/verified_actions_token";
 
 before(async () => {
   server = await createServer({
@@ -18,9 +16,6 @@ before(async () => {
     appType: "custom",
     logLevel: "error",
   });
-  ({ default: defaults } = await server.ssrLoadModule(
-    "/docs/.vitepress/generated/benchmark-defaults.json"
-  ));
   ({ default: component } = await server.ssrLoadModule(
     "/docs/.vitepress/components/StartBenchmark.vue"
   ));
@@ -30,8 +25,7 @@ after(async () => {
   await server?.close();
 });
 
-async function renderRequest(configure = () => {}, defaultParameter = VERIFIED_PARAMETER) {
-  defaults.echidna_ci_token_ssm_parameter_name = defaultParameter;
+async function renderRequest(configure = () => {}) {
   let payload;
   let issueUrl;
   const html = await renderToString(createSSRApp({
@@ -79,81 +73,37 @@ function assertRequestDisabled(result) {
 
 test("release-only requests omit CI authentication", async () => {
   const result = await renderRequest();
-  assert.equal(result.payload.echidna_ci_token_ssm_parameter_name, "");
-  assert.equal(result.payload.echidna_ci_token_kms_key_arn, "");
+  assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_ssm_parameter_name"), false);
+  assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_kms_key_arn"), false);
   assert.equal(result.payload.git_token_ssm_parameter_name, "/scfuzzbench/recon/github_token");
   assertRequestEnabled(result);
 });
 
-test("CI and release comparisons include the configured token parameter", async () => {
+test("CI and release comparisons include only artifact identity", async () => {
   const result = await renderRequest((state) => {
     selectCiBuild(state);
     state.fuzzerVariantsJson.value = JSON.stringify([
       { key: "echidna-release-2-4-0", base: "echidna", version: "2.4.0" },
     ]);
   });
-  assert.equal(result.payload.echidna_ci_token_ssm_parameter_name, VERIFIED_PARAMETER);
+  assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_ssm_parameter_name"), false);
   assert.ok(result.payload.fuzzers.includes("echidna-release-2-4-0"));
   assertRequestEnabled(result);
 });
 
-test("manually entered CI builds also receive the default parameter", async () => {
+test("manually entered CI builds can be requested without credential settings", async () => {
   const result = await renderRequest(selectCiBuild);
-  assert.equal(result.payload.echidna_ci_token_ssm_parameter_name, VERIFIED_PARAMETER);
+  assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_ssm_parameter_name"), false);
   assertRequestEnabled(result);
 });
 
-test("CI requests preserve custom token and KMS settings", async () => {
+test("returning to release-only mode clears CI artifact settings", async () => {
   const result = await renderRequest((state) => {
     selectCiBuild(state);
-    state.echidnaCiTokenSsmParameterName.value = " /scfuzzbench/custom/actions_token ";
-    state.echidnaCiTokenKmsKeyArn.value = " arn:aws:kms:us-east-1:123456789012:key/example ";
-  });
-  assert.equal(result.payload.echidna_ci_token_ssm_parameter_name, "/scfuzzbench/custom/actions_token");
-  assert.equal(result.payload.echidna_ci_token_kms_key_arn, "arn:aws:kms:us-east-1:123456789012:key/example");
-  assertRequestEnabled(result);
-});
-
-test("clearing the token parameter blocks CI issue creation", async () => {
-  const result = await renderRequest((state) => {
-    selectCiBuild(state);
-    state.echidnaCiTokenSsmParameterName.value = "   ";
-  });
-  assertRequestDisabled(result);
-});
-
-test("unavailable defaults block CI requests but allow releases and maintainer overrides", async () => {
-  const ci = await renderRequest(selectCiBuild, "");
-  assert.equal(ci.payload.echidna_ci_token_ssm_parameter_name, "");
-  assertRequestDisabled(ci);
-  assertRequestEnabled(await renderRequest(() => {}, ""));
-  const override = await renderRequest((state) => {
-    selectCiBuild(state);
-    state.echidnaCiTokenSsmParameterName.value = "/scfuzzbench/custom/actions_token";
-  }, "");
-  assert.equal(override.payload.echidna_ci_token_ssm_parameter_name, "/scfuzzbench/custom/actions_token");
-  assertRequestEnabled(override);
-});
-
-test("invalid token parameter paths block CI issue creation", async () => {
-  for (const parameter of ["github_token", "/elsewhere/token", "/scfuzzbench/", `/scfuzzbench/${"a".repeat(200)}`]) {
-    const result = await renderRequest((state) => {
-      selectCiBuild(state);
-      state.echidnaCiTokenSsmParameterName.value = parameter;
-    });
-    assertRequestDisabled(result);
-  }
-});
-
-test("returning to release-only mode omits saved CI token and KMS settings", async () => {
-  const result = await renderRequest((state) => {
-    selectCiBuild(state);
-    state.echidnaCiTokenSsmParameterName.value = "/scfuzzbench/custom/actions_token";
-    state.echidnaCiTokenKmsKeyArn.value = "arn:aws:kms:us-east-1:123456789012:key/example";
     state.clearEchidnaBuildFields();
   });
-  assert.equal(result.payload.echidna_ci_token_ssm_parameter_name, "");
-  assert.equal(result.payload.echidna_ci_token_kms_key_arn, "");
+  assert.equal(result.payload.echidna_ci_repo, "");
+  assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_ssm_parameter_name"), false);
   assertRequestEnabled(result);
 });
 
@@ -192,7 +142,7 @@ test("master and PR selection resolves to fuzzer archives in the generated issue
   });
   assertRequestEnabled(result);
   assert.equal(result.payload.echidna_ci_artifact_name, "echidna-Linux");
-  assert.equal(result.payload.echidna_ci_token_ssm_parameter_name, VERIFIED_PARAMETER);
+  assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_ssm_parameter_name"), false);
   assert.equal(result.payload.fuzzer_variants[0].key, "echidna-pr-1654");
   assert.equal(result.payload.fuzzer_variants[0].ci.artifact_name, "echidna-Linux");
   assert.equal(result.payload.fuzzer_variants[0].ci.artifact_sha256, "d".repeat(64));
@@ -259,7 +209,7 @@ test("late lookup success or failure cannot overwrite a return to release-only m
     });
     assertRequestEnabled(result);
     assert.equal(result.payload.echidna_ci_repo, "");
-    assert.equal(result.payload.echidna_ci_token_ssm_parameter_name, "");
+    assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_ssm_parameter_name"), false);
     assert.deepEqual(result.payload.fuzzer_variants, []);
   }
 });

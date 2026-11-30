@@ -16,8 +16,7 @@
         "timeout_hours": 1,
         "preliminary_interval_minutes": 60,
         "properties_path": "test/recon/Properties.sol",
-        "git_token_ssm_parameter_name": "/scfuzzbench/recon/github_token",
-        "echidna_ci_token_ssm_parameter_name": "/scfuzzbench/echidna/actions_token"
+        "git_token_ssm_parameter_name": "/scfuzzbench/recon/github_token"
       },
       "build_mode": "ci",
       "baseline_ref": "master"

@@ -41,6 +41,7 @@ class BleedingEdgeToolValidationTests(unittest.TestCase):
                     "digest": f"sha256:{self.digest}",
                     "expired": False,
                     "expires_at": "2999-01-01T00:00:00Z",
+                    "size_in_bytes": 1024,
                     "workflow_run": {"head_sha": self.commit},
                 }
             ],

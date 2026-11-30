@@ -41,8 +41,6 @@ jobs:
       echidna_ci_artifact_name: ${{ steps.prepare.outputs.echidna_ci_artifact_name }}
       echidna_ci_artifact_sha256: ${{ steps.prepare.outputs.echidna_ci_artifact_sha256 }}
       echidna_ci_commit: ${{ steps.prepare.outputs.echidna_ci_commit }}
-      echidna_ci_token_ssm_parameter_name: ${{ steps.prepare.outputs.echidna_ci_token_ssm_parameter_name }}
-      echidna_ci_token_kms_key_arn: ${{ steps.prepare.outputs.echidna_ci_token_kms_key_arn }}
       medusa_version: ${{ steps.prepare.outputs.medusa_version }}
       medusa_git_repo: ${{ steps.prepare.outputs.medusa_git_repo }}
       medusa_git_ref: ${{ steps.prepare.outputs.medusa_git_ref }}
@@ -301,6 +299,8 @@ jobs:
                 "ECHIDNA_CI_REPO",
                 "ECHIDNA_CI_RUN_ID",
                 "ECHIDNA_CI_ARTIFACT_NAME",
+                "ECHIDNA_CI_ARTIFACT_BUCKET",
+                "ECHIDNA_CI_ARTIFACT_KEY",
                 "ECHIDNA_CI_ARTIFACT_SHA256",
                 "ECHIDNA_CI_COMMIT",
                 "ECHIDNA_CI_TOKEN_KMS_KEY_ARN",
@@ -657,7 +657,7 @@ jobs:
                   continue;
                 }
                 // A variant may instead pin its own Echidna CI build. The
-                // repository and token parameter stay run-level.
+                // repository stays run-level.
                 const ciRaw = variant["ci"] === undefined || variant["ci"] === null
                   ? null
                   : variant["ci"];
@@ -899,34 +899,20 @@ jobs:
             if (!echidna_ci_artifact_sha256.ok) errors.push(echidna_ci_artifact_sha256.message);
             const echidna_ci_commit = mustString(payload, "echidna_ci_commit", { required: false, maxLen: 40 });
             if (!echidna_ci_commit.ok) errors.push(echidna_ci_commit.message);
-            const echidna_ci_token_ssm_parameter_name = mustString(
-              payload,
-              "echidna_ci_token_ssm_parameter_name",
-              { required: false, maxLen: 200 }
-            );
-            if (!echidna_ci_token_ssm_parameter_name.ok) errors.push(echidna_ci_token_ssm_parameter_name.message);
-            const echidna_ci_token_kms_key_arn = mustString(
-              payload,
-              "echidna_ci_token_kms_key_arn",
-              { required: false, maxLen: 200 }
-            );
-            if (!echidna_ci_token_kms_key_arn.ok) errors.push(echidna_ci_token_kms_key_arn.message);
-
             const echidnaCiFields = [
               echidna_ci_repo,
               echidna_ci_run_id,
               echidna_ci_artifact_name,
               echidna_ci_artifact_sha256,
               echidna_ci_commit,
-              echidna_ci_token_ssm_parameter_name,
             ];
             const echidnaCiCount = echidnaCiFields.filter((field) => field.ok && field.value).length;
             if (echidnaCiCount !== 0 && echidnaCiCount !== echidnaCiFields.length) {
               errors.push(
-                "Echidna CI mode requires echidna_ci_repo, run_id, artifact_name, artifact_sha256, commit, and token SSM parameter together"
+                "Echidna CI mode requires echidna_ci_repo, run_id, artifact_name, artifact_sha256, and commit together"
               );
             }
-            // A variant CI build inherits the repository and token parameter,
+            // A variant CI build inherits the repository,
             // so the run-level Echidna CI inputs must be present.
             const variantCiKeys = sanitizedVariants
               .filter((variant) => variant.ci)
@@ -991,29 +977,6 @@ jobs:
                 "expected a full 40-character commit SHA"
               );
               if (!commitMatch.ok) errors.push(commitMatch.message);
-              const tokenParameterMatch = mustMatch(
-                echidna_ci_token_ssm_parameter_name.value,
-                "echidna_ci_token_ssm_parameter_name",
-                /^\/scfuzzbench\/[A-Za-z0-9_./-]+$/,
-                "expected an SSM path under /scfuzzbench/"
-              );
-              if (!tokenParameterMatch.ok) errors.push(tokenParameterMatch.message);
-              if (echidna_ci_token_kms_key_arn.ok && echidna_ci_token_kms_key_arn.value) {
-                const kmsMatch = mustMatch(
-                  echidna_ci_token_kms_key_arn.value,
-                  "echidna_ci_token_kms_key_arn",
-                  /^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key\/[A-Fa-f0-9-]{36}$/,
-                  "expected an exact customer-managed KMS key ARN"
-                );
-                if (!kmsMatch.ok) errors.push(kmsMatch.message);
-              }
-            }
-            if (
-              echidna_ci_token_kms_key_arn.ok &&
-              echidna_ci_token_kms_key_arn.value &&
-              echidnaCiCount !== echidnaCiFields.length
-            ) {
-              errors.push("echidna_ci_token_kms_key_arn requires Echidna CI artifact mode");
             }
 
             const medusa_version = mustString(payload, "medusa_version", { required: false, maxLen: 32 });
@@ -1237,14 +1200,6 @@ jobs:
               core.setOutput("echidna_ci_artifact_name", echidna_ci_artifact_name.ok ? echidna_ci_artifact_name.value : "");
               core.setOutput("echidna_ci_artifact_sha256", echidna_ci_artifact_sha256.ok ? echidna_ci_artifact_sha256.value : "");
               core.setOutput("echidna_ci_commit", echidna_ci_commit.ok ? echidna_ci_commit.value : "");
-              core.setOutput(
-                "echidna_ci_token_ssm_parameter_name",
-                echidna_ci_token_ssm_parameter_name.ok ? echidna_ci_token_ssm_parameter_name.value : ""
-              );
-              core.setOutput(
-                "echidna_ci_token_kms_key_arn",
-                echidna_ci_token_kms_key_arn.ok ? echidna_ci_token_kms_key_arn.value : ""
-              );
               core.setOutput("medusa_version", medusa_version.ok ? medusa_version.value : "");
               core.setOutput("medusa_git_repo", medusa_git_repo.ok ? medusa_git_repo.value : "");
               core.setOutput("medusa_git_ref", medusa_git_ref.ok ? medusa_git_ref.value : "");
@@ -1281,8 +1236,6 @@ jobs:
       echidna_ci_artifact_name: ${{ needs.prepare.outputs.echidna_ci_artifact_name }}
       echidna_ci_artifact_sha256: ${{ needs.prepare.outputs.echidna_ci_artifact_sha256 }}
       echidna_ci_commit: ${{ needs.prepare.outputs.echidna_ci_commit }}
-      echidna_ci_token_ssm_parameter_name: ${{ needs.prepare.outputs.echidna_ci_token_ssm_parameter_name }}
-      echidna_ci_token_kms_key_arn: ${{ needs.prepare.outputs.echidna_ci_token_kms_key_arn }}
       medusa_version: ${{ needs.prepare.outputs.medusa_version }}
       medusa_git_repo: ${{ needs.prepare.outputs.medusa_git_repo }}
       medusa_git_ref: ${{ needs.prepare.outputs.medusa_git_ref }}
