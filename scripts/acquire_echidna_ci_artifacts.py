@@ -61,11 +61,14 @@ def require_private_bucket(bucket: str, *, public_bucket: str, region: str) -> N
     ):
         if block.get(name) is not True:
             raise AcquisitionError(f"private artifact bucket must enable {name}")
-    policy = subprocess.run(
-        ["aws", "s3api", "get-bucket-policy-status", "--bucket", bucket,
-         "--region", region, "--no-cli-pager"],
-        check=False, text=True, capture_output=True, timeout=30,
-    )
+    try:
+        policy = subprocess.run(
+            ["aws", "s3api", "get-bucket-policy-status", "--bucket", bucket,
+             "--region", region, "--no-cli-pager"],
+            check=False, text=True, capture_output=True, timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AcquisitionError("could not verify private artifact bucket policy") from exc
     if policy.returncode:
         # A bucket without a policy is private when every public-access block
         # setting above is enabled. Other failures remain fatal.
@@ -124,14 +127,17 @@ def selected_artifacts(
 
 
 def _object_exists(bucket: str, key: str, *, region: str) -> bool:
-    result = subprocess.run(
-        ["aws", "s3api", "head-object", "--bucket", bucket, "--key", key,
-         "--region", region, "--no-cli-pager"],
-        check=False,
-        text=True,
-        capture_output=True,
-        timeout=30,
-    )
+    try:
+        result = subprocess.run(
+            ["aws", "s3api", "head-object", "--bucket", bucket, "--key", key,
+             "--region", region, "--no-cli-pager"],
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise AcquisitionError("could not inspect private artifact cache") from exc
     if result.returncode == 0:
         return True
     if "(404)" in result.stderr or "Not Found" in result.stderr:

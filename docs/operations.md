@@ -286,8 +286,10 @@ The request includes artifact identity and its expected SHA-256, but no
 credential reference. The trusted launcher reads the repository variable
 `ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME` and resolves that SecureString only when
 the archive is not already cached. Its AWS credentials need `ssm:GetParameter`
-and, for a customer-managed SSM key, `kms:Decrypt`. Request authors never
-supply the parameter name.
+and, for a customer-managed SSM key, `kms:Decrypt`. The launcher also needs
+`s3:GetBucketPublicAccessBlock`, `s3:GetBucketPolicyStatus`, prefix-limited
+`s3:ListBucket`, and `s3:GetObject` and `s3:PutObject` on the private archive
+prefix. Request authors never supply the parameter name.
 
 Configure `SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET` as a repository variable naming
 a private bucket distinct from the public results bucket. The current
@@ -308,8 +310,9 @@ selected private archives.
 Acquisition happens before the capacity reservation and before Terraform
 creates any instance. The launcher checks repository, Actions run and commit,
 artifact ID, API digest, downloaded ZIP digest, and cache provenance. Echidna
-CI instances receive read access only to their exact archive and provenance
-objects. They re-check the SHA-256 and provenance before extracting the Linux
+CI instances use a profile for their fuzzer revision, with read access only to
+that revision's exact archive and provenance objects. They re-check the SHA-256
+and provenance before extracting the Linux
 x86-64 binary. They receive no GitHub artifact token or SSM permission for it.
 
 For local runs, `ECHIDNA_CI_TOKEN` still lets the local installer fetch an

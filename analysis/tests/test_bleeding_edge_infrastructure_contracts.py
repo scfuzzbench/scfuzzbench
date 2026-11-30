@@ -13,8 +13,10 @@ class BleedingEdgeInfrastructureContractTests(unittest.TestCase):
         self.assertIn('resource "aws_iam_instance_profile" "echidna_ci"', main)
         self.assertIn('sid     = "ReadVerifiedEchidnaArchives"', main)
         self.assertIn('actions = ["s3:GetObject"]', main)
-        self.assertIn('"arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${ci.run_id}/${lower(ci.artifact_sha256)}/archive.zip"', main)
-        self.assertIn('"arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${ci.run_id}/${lower(ci.artifact_sha256)}/provenance.json"', main)
+        self.assertIn('"arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${each.value.run_id}/${lower(each.value.artifact_sha256)}/archive.zip"', main)
+        self.assertIn('"arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${each.value.run_id}/${lower(each.value.artifact_sha256)}/provenance.json"', main)
+        self.assertIn('for_each = local.echidna_ci_by_fuzzer_key', main)
+        self.assertIn('aws_iam_instance_profile.echidna_ci[each.value.fuzzer.key].name', main)
         self.assertNotIn('ReadExactEchidnaToken', main)
         self.assertNotIn('DecryptExactEchidnaTokenKey', main)
         self.assertIn(
@@ -82,10 +84,7 @@ class BleedingEdgeInfrastructureContractTests(unittest.TestCase):
         ):
             block = variables.split(f'variable "{name}"', 1)[1].split("variable ", 1)[0]
             self.assertIn('default     = ""', block)
-        self.assertIn(
-            'count = local.echidna_ci_selected ? 1 : 0',
-            main,
-        )
+        self.assertIn('for_each = local.echidna_ci_by_fuzzer_key', main)
 
 
 if __name__ == "__main__":

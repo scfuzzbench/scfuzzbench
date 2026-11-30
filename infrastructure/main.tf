@@ -337,6 +337,20 @@ locals {
       })
     )
   }
+  # Instances of one fuzzer revision share one cache identity. A separate
+  # profile per selected revision limits each instance to its own archive.
+  echidna_ci_by_fuzzer_key_grouped = {
+    for instance_key, ci in local.instance_echidna_ci :
+    local.instance_map[instance_key].fuzzer.key => ci...
+    if ci.run_id != ""
+  }
+  echidna_ci_by_fuzzer_key = {
+    for key, group in local.echidna_ci_by_fuzzer_key_grouped : key => group[0]
+  }
+  echidna_ci_iam_name_by_key = {
+    for key in keys(local.echidna_ci_by_fuzzer_key) :
+    key => "scfuzzbench-${substr(local.run_name_token, 0, 10)}-${local.run_name_hash}-ci-${substr(key, 0, 8)}-${substr(sha1(key), 0, 8)}-${random_id.suffix.hex}"
+  }
   variant_source_by_key = {
     for variant in var.fuzzer_variants :
     variant.key => variant.source if variant.source != null
@@ -771,43 +785,41 @@ resource "aws_iam_instance_profile" "fuzzer" {
 }
 
 resource "aws_iam_role" "echidna_ci" {
-  count = local.echidna_ci_selected ? 1 : 0
+  for_each = local.echidna_ci_by_fuzzer_key
 
-  name               = "${local.name_prefix}-echidna-ci-role-${random_id.suffix.hex}"
+  name               = local.echidna_ci_iam_name_by_key[each.key]
   assume_role_policy = data.aws_iam_policy_document.assume_role.json
   tags               = local.tags
 }
 
 data "aws_iam_policy_document" "echidna_ci_access" {
-  count = local.echidna_ci_selected ? 1 : 0
+  for_each = local.echidna_ci_by_fuzzer_key
 
   source_policy_documents = [data.aws_iam_policy_document.s3_access.json]
 
   statement {
     sid     = "ReadVerifiedEchidnaArchives"
     actions = ["s3:GetObject"]
-    resources = distinct(flatten([
-      for ci in values(local.instance_echidna_ci) : ci.run_id == "" ? [] : [
-        "arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${ci.run_id}/${lower(ci.artifact_sha256)}/archive.zip",
-        "arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${ci.run_id}/${lower(ci.artifact_sha256)}/provenance.json",
-      ]
-    ]))
+    resources = [
+      "arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${each.value.run_id}/${lower(each.value.artifact_sha256)}/archive.zip",
+      "arn:aws:s3:::${var.echidna_ci_artifact_bucket}/echidna-ci-artifacts/${each.value.run_id}/${lower(each.value.artifact_sha256)}/provenance.json",
+    ]
   }
 }
 
 resource "aws_iam_role_policy" "echidna_ci_access" {
-  count = local.echidna_ci_selected ? 1 : 0
+  for_each = local.echidna_ci_by_fuzzer_key
 
-  name   = "${local.name_prefix}-echidna-ci-${random_id.suffix.hex}"
-  role   = aws_iam_role.echidna_ci[0].id
-  policy = data.aws_iam_policy_document.echidna_ci_access[0].json
+  name   = local.echidna_ci_iam_name_by_key[each.key]
+  role   = aws_iam_role.echidna_ci[each.key].id
+  policy = data.aws_iam_policy_document.echidna_ci_access[each.key].json
 }
 
 resource "aws_iam_instance_profile" "echidna_ci" {
-  count = local.echidna_ci_selected ? 1 : 0
+  for_each = local.echidna_ci_by_fuzzer_key
 
-  name = "${local.name_prefix}-echidna-ci-profile-${random_id.suffix.hex}"
-  role = aws_iam_role.echidna_ci[0].name
+  name = local.echidna_ci_iam_name_by_key[each.key]
+  role = aws_iam_role.echidna_ci[each.key].name
   tags = local.tags
 }
 
@@ -849,7 +861,7 @@ resource "aws_instance" "fuzzer" {
     each.value.fuzzer.base == "echidna" &&
     local.echidna_ci_selected &&
     local.instance_echidna_ci[each.key].run_id != ""
-    ? aws_iam_instance_profile.echidna_ci[0].name
+    ? aws_iam_instance_profile.echidna_ci[each.value.fuzzer.key].name
     : aws_iam_instance_profile.fuzzer.name
   )
   instance_initiated_shutdown_behavior = "terminate"

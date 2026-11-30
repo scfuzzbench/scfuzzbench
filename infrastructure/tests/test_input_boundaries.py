@@ -136,6 +136,8 @@ def write_echidna_resolution_fixture(
         "variant_ci_by_key",
         "variant_release_keys",
         "instance_echidna_ci",
+        "echidna_ci_by_fuzzer_key_grouped",
+        "echidna_ci_by_fuzzer_key",
         "variant_ci_keys",
         "selected_fuzzer_bases",
         "echidna_ci_selected",
@@ -150,8 +152,8 @@ def write_echidna_resolution_fixture(
     profile_expression = extract_hcl_assignment(
         production, "iam_instance_profile"
     ).replace(
-        "aws_iam_instance_profile.echidna_ci[0].name",
-        "local.echidna_ci_profiles[0]",
+        "aws_iam_instance_profile.echidna_ci[each.value.fuzzer.key].name",
+        "local.echidna_ci_profiles[each.value.fuzzer.key]",
     ).replace(
         "aws_iam_instance_profile.fuzzer.name",
         '"generic"',
@@ -195,7 +197,9 @@ locals {
 """
         + production_locals
         + """
-  echidna_ci_profiles = local.echidna_ci_selected ? ["ci"] : []
+  echidna_ci_profiles = {
+    for key in keys(local.echidna_ci_by_fuzzer_key) : key => "ci-${key}"
+  }
   profile_by_key = {
     for instance_key, instance in local.instance_map : instance_key => """
         + profile_expression
@@ -609,9 +613,9 @@ locals {
                 ).stdout
             )
 
-            self.assertEqual("ci", resolution["echidna-0"]["profile"])
+            self.assertEqual("ci-echidna", resolution["echidna-0"]["profile"])
             self.assertEqual("123", resolution["echidna-0"]["ci"]["run_id"])
-            self.assertEqual("ci", resolution["echidna-pr-0"]["profile"])
+            self.assertEqual("ci-echidna-pr", resolution["echidna-pr-0"]["profile"])
             self.assertEqual("456", resolution["echidna-pr-0"]["ci"]["run_id"])
             release = resolution["echidna-release-2-3-3-0"]
             self.assertEqual("2.3.3", release["version"])

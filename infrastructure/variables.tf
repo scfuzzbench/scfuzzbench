@@ -713,9 +713,9 @@ variable "fuzzer_variants" {
     error_message = "fuzzer_variants version must contain only [A-Za-z0-9._+-]."
   }
 
-  # A variant may instead pin a bleeding-edge CI build of its base fuzzer. The
-  # repository is inherited from the run-level Echidna CI
-  # inputs, so the instance role still reads exactly one SSM parameter.
+  # A variant may instead pin a bleeding-edge CI build of its base fuzzer.
+  # The repository is inherited from the run-level Echidna CI inputs. The
+  # launcher resolves the token before Terraform plans any instance.
   validation {
     condition = alltrue([
       for variant in var.fuzzer_variants :
@@ -777,6 +777,17 @@ variable "fuzzer_variants" {
       length(variant.env) <= 64
     ])
     error_message = "Each fuzzer_variants env must contain at most 64 entries."
+  }
+
+  validation {
+    condition = alltrue([
+      for variant in var.fuzzer_variants :
+      length(setintersection(
+        toset(keys(variant.env)),
+        toset(["ECHIDNA_CI_ARTIFACT_BUCKET", "ECHIDNA_CI_ARTIFACT_KEY"])
+      )) == 0
+    ])
+    error_message = "Fuzzer variant env cannot override the verified Echidna CI archive location."
   }
 
   validation {

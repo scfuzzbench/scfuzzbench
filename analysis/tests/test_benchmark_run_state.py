@@ -93,6 +93,16 @@ class BenchmarkRunStateTests(unittest.TestCase):
                 }
             )
 
+        old_request = self.module.normalize_tool_sources({
+            "ECHIDNA_CI_JSON": (
+                '{"echidna_ci_repo":"https://github.com/crytic/echidna",'
+                '"echidna_ci_token_ssm_parameter_name":"/scfuzzbench/old",'
+                '"echidna_ci_token_kms_key_arn":"arn:aws:kms:us-east-1:123456789012:key/old"}'
+            ),
+        })
+        self.assertNotIn("echidna_ci_token_ssm_parameter_name", old_request)
+        self.assertNotIn("echidna_ci_token_kms_key_arn", old_request)
+
     def test_two_overlapping_admissions_cannot_both_take_one_slot(self):
         first_allowed, first_occupied = self.module.can_admit(
             "gh-100-1", 1, [], []
