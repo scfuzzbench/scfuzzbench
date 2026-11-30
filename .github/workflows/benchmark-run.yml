@@ -411,6 +411,7 @@ jobs:
 
       - name: Preflight bleeding-edge tool pins before admission
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           FUZZER_VARIANTS_JSON: ${{ inputs.fuzzer_variants_json }}
           ECHIDNA_CI_REPO: ${{ steps.tool_sources.outputs.echidna_ci_repo }}
           ECHIDNA_CI_RUN_ID: ${{ steps.tool_sources.outputs.echidna_ci_run_id }}
@@ -487,6 +488,15 @@ jobs:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify Echidna CI token parameter before provisioning
+        if: ${{ needs.prepare-run.outputs.echidna_ci_repo != '' }}
+        env:
+          ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ needs.prepare-run.outputs.echidna_ci_token_ssm_parameter_name }}
+        run: |
+          python3 scripts/echidna_ci_credentials.py check \
+            --parameter "${ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME}" \
+            --region "${AWS_REGION}"
 
       - name: Prepare recoverable run metadata
         env:
@@ -1104,6 +1114,7 @@ jobs:
 
       - name: Preflight bleeding-edge tool pins
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           FUZZER_VARIANTS_JSON: ${{ inputs.fuzzer_variants_json }}
           ECHIDNA_CI_REPO: ${{ steps.tool_sources.outputs.echidna_ci_repo }}
           ECHIDNA_CI_RUN_ID: ${{ steps.tool_sources.outputs.echidna_ci_run_id }}
@@ -1223,6 +1234,7 @@ jobs:
             tf_args+=(-var "medusa_version=${MEDUSA_VERSION}")
           fi
           if [[ -n "${MEDUSA_GIT_REPO}" ]]; then
+            : "${MEDUSA_GIT_REF:?MEDUSA_GIT_REF is required when MEDUSA_GIT_REPO is set}"
             tf_args+=(
               -var "medusa_git_repo=${MEDUSA_GIT_REPO}"
               -var "medusa_git_ref=${MEDUSA_GIT_REF}"

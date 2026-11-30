@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -21,6 +22,9 @@ GITHUB_REPO_RE = re.compile(
 )
 COMMIT_RE = re.compile(r"^[A-Fa-f0-9]{40}$")
 DIGEST_RE = re.compile(r"^[A-Fa-f0-9]{64}$")
+SUPPORTED_ECHIDNA_ARTIFACTS = json.loads(
+    (Path(__file__).resolve().parents[1] / "benchmarks" / "echidna-artifacts.json").read_text()
+)
 
 
 class ValidationError(RuntimeError):
@@ -43,6 +47,13 @@ def fetch_json(url: str) -> Any:
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme == "https" and parsed.netloc == "api.github.com":
+        token = os.environ.get("GITHUB_TOKEN", "").strip() or os.environ.get("GH_TOKEN", "").strip()
+        if token:
+            # This helper also fetches Go metadata. Send credentials only to
+            # GitHub's HTTPS API, and never forward them on an HTTP redirect.
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             value = json.load(response)
@@ -73,8 +84,11 @@ def validate_echidna_artifact(
         raise ValidationError("Echidna CI commit must be a full 40-character SHA")
     if not DIGEST_RE.fullmatch(artifact_sha256):
         raise ValidationError("Echidna CI artifact digest must be a SHA-256")
-    if not re.fullmatch(r"[A-Za-z0-9._-]+", artifact_name) or "linux" not in artifact_name.lower():
-        raise ValidationError("Echidna CI artifact must be a Linux artifact name without spaces")
+    if artifact_name not in SUPPORTED_ECHIDNA_ARTIFACTS:
+        raise ValidationError(
+            "unsupported Echidna CI artifact; select a Linux x86_64 fuzzer archive: "
+            + " or ".join(SUPPORTED_ECHIDNA_ARTIFACTS)
+        )
 
     api_base = f"https://api.github.com/repos/{repo_path}"
     run = github_json(f"{api_base}/actions/runs/{run_id}")

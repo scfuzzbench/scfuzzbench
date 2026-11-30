@@ -21,6 +21,21 @@ Every target is a fork under the [scfuzzbench GitHub org](https://github.com/scf
 upstream baseline. Compare `pre-target...main` in the target repo to inspect the
 harness; use the manifest's pinned commit for a reproducible run.
 
+Echidna appears in the fuzzer list once per build: `latest`, `master`, and
+`PR` with a number. Tick two or more to compare them in a single run — commit
+SHAs, CI run IDs and artifact digests are resolved for you and written into the
+request. A `master` or pull request build uses the artifact token SSM parameter
+verified during the website build. If no default is available, ask a maintainer
+for the parameter name and enter it under advanced settings. The request link
+is disabled if a CI build's parameter is empty or invalid; release-only requests
+omit it. Before provisioning instances, the launch workflow checks that the
+parameter still exists in the benchmark AWS account and region.
+
+Wait until every selected build shows its resolved commit and artifact digest
+before submitting. The request link stays disabled while a lookup is pending
+or has failed. Only supported Linux x86_64 fuzzer archives are selected;
+testsuite artifacts cannot be used for a benchmark.
+
 <StartBenchmark />
 
 ::: warning

@@ -238,9 +238,11 @@ Foundry builds from upstream [foundry-rs/foundry](https://github.com/foundry-rs/
 pinned in `infrastructure/variables.tf` (`foundry_git_ref`). The pin must include invariant
 assertion-failure reporting ([foundry-rs/foundry#14275](https://github.com/foundry-rs/foundry/pull/14275))
 and continuous invariant campaigns with handler-bug dedup
-([foundry-rs/foundry#14482](https://github.com/foundry-rs/foundry/pull/14482)) and the tx/gas
+([foundry-rs/foundry#14482](https://github.com/foundry-rs/foundry/pull/14482)), the tx/gas
 throughput counters from
-[foundry-rs/foundry#14266](https://github.com/foundry-rs/foundry/pull/14266). Stable releases up to
+[foundry-rs/foundry#14266](https://github.com/foundry-rs/foundry/pull/14266), and handler-assertion
+detection that survives custom assertion messages and later reverts
+([foundry-rs/foundry#18158](https://github.com/foundry-rs/foundry/pull/18158)). Stable releases up to
 v1.7.1 predate #14482, so keep the commit pin until a stable release ships the required behavior.
 
 The pinned upstream source only writes its throughput pulse when terminal progress is disabled and
@@ -268,8 +270,11 @@ Provide all of:
 
 - `echidna_ci_repo`: public GitHub repository URL.
 - `echidna_ci_run_id`: completed, successful Actions run ID.
-- `echidna_ci_artifact_name`: exact Linux artifact name (upstream CI currently
-  publishes `echidna-Linux`).
+- `echidna_ci_artifact_name`: `echidna-redistributable-x86_64-linux` (preferred)
+  or `echidna-Linux`. Testsuite, checksum, and other architecture artifacts are
+  rejected before provisioning, including in fuzzer variants. The website and
+  launcher share the supported names in `benchmarks/echidna-artifacts.json`;
+  add new names there only after verifying their binary archive layout.
 - `echidna_ci_artifact_sha256`: the artifact API `digest` without `sha256:`.
 - `echidna_ci_commit`: full 40-character run head commit.
 - `echidna_ci_token_ssm_parameter_name`: a SecureString containing a token with
@@ -291,15 +296,41 @@ gh api "repos/$repo/actions/runs/$run_id/artifacts?name=$artifact" \
   --jq '.artifacts[] | {id,name,digest,expired,expires_at,size_in_bytes,workflow_run}'
 ```
 
-Store the token separately; put only its parameter name in a public benchmark
-request:
+The launch workflow uses its automatic `GITHUB_TOKEN` for public build metadata
+checks to avoid sharing the runner IP's anonymous API quota. Local preflight
+checks also accept `GH_TOKEN`. This metadata token is separate from the SSM
+credential used by benchmark instances to download artifacts.
+
+Store the token separately in the benchmark AWS account and region; put only its
+parameter name in a public benchmark request. The name below is an example,
+not a parameter created by Terraform:
 
 ```bash
 aws ssm put-parameter \
+  --region "$AWS_REGION" \
   --name /scfuzzbench/echidna/actions_token \
   --type SecureString \
   --value "$ECHIDNA_ACTIONS_TOKEN" \
   --overwrite
+```
+
+Set the repository Actions variable `ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME` to
+the actual parameter name, then run the **Docs Site** workflow. The authenticated
+docs build checks its existence and `SecureString` type before publishing the
+name as the Start Benchmark default. If the variable is unset or verification
+fails, the site still builds with an empty default and CI requests require a
+maintainer-provided parameter name. It never publishes the token value.
+
+The launch workflow repeats this check before reserving capacity or creating
+instances, including for manually entered parameter names. Both checks need
+`ssm:GetParameter` on the exact parameter for the workflow's AWS credentials.
+They request metadata without decryption; they do not test the token's GitHub
+permissions or the future instance role's KMS access. To check a name locally:
+
+```bash
+python3 scripts/echidna_ci_credentials.py check \
+  --parameter "$ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME" \
+  --region "$AWS_REGION"
 ```
 
 Only Echidna artifact instances use the dedicated CI instance profile. It grants

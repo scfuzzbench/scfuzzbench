@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import targetManifest from "../../../benchmarks/targets.json";
 import ec2Pricing from "../generated/ec2-pricing.json";
+import benchmarkDefaults from "../generated/benchmark-defaults.json";
 
 type BenchmarkType = "property" | "optimization";
 type Ec2PricingTable = Record<string, number>;
@@ -65,8 +66,10 @@ const allFuzzerKeys = orderFuzzers(
     .filter((name): name is string => Boolean(name))
 );
 
-const selectableFuzzerKeys = allFuzzerKeys;
-const selectedFuzzerKeys = ref<string[]>([...allFuzzerKeys]);
+// Echidna is selected through its build options below, not this list.
+const selectedFuzzerKeys = ref<string[]>(
+  allFuzzerKeys.filter((name) => name !== "echidna")
+);
 const participatingFuzzerKeys = computed(() => {
   const selected = new Set(selectedFuzzerKeys.value);
   return allFuzzerKeys.filter((name) => selected.has(name));
@@ -82,7 +85,8 @@ const echidnaCiRunId = ref("");
 const echidnaCiArtifactName = ref("");
 const echidnaCiArtifactSha256 = ref("");
 const echidnaCiCommit = ref("");
-const echidnaCiTokenSsmParameterName = ref("");
+// The authenticated docs build fills this only after checking SSM metadata.
+const echidnaCiTokenSsmParameterName = ref(benchmarkDefaults.echidna_ci_token_ssm_parameter_name);
 const echidnaCiTokenKmsKeyArn = ref("");
 const medusaVersion = ref("");
 const medusaGitRepo = ref("");
@@ -96,6 +100,190 @@ const gitTokenSsmParameterName = ref("/scfuzzbench/recon/github_token");
 
 const fuzzerEnvJson = ref("");
 const fuzzerVariantsJson = ref("");
+
+// Echidna appears in the fuzzer list once per build people compare: the
+// published release, master, and a pull request. The page is static, so the
+// commit SHAs, CI run IDs and artifact digests those need are resolved from
+// the public GitHub API as soon as a build is picked.
+type ResolvedBuild = {
+  kind: string;
+  label: string;
+  version?: string;
+  run_id?: string;
+  artifact_name?: string;
+  artifact_sha256?: string;
+  commit?: string;
+  pullNumber?: number;
+};
+
+const echidnaOptions = [
+  { id: "release", label: "latest" },
+  { id: "master", label: "master" },
+  { id: "pull", label: "PR" },
+] as const;
+
+const otherFuzzerKeys = allFuzzerKeys.filter((name) => name !== "echidna");
+const selectedEchidnaOptions = ref<string[]>(["release"]);
+const echidnaPullNumber = ref("");
+const echidnaBuildStatus = ref<Record<string, string>>({});
+const echidnaResolveError = ref("");
+const resolvedEchidnaSelection = ref("");
+const echidnaSelectionKey = computed(() => JSON.stringify([
+  selectedEchidnaOptions.value,
+  selectedEchidnaOptions.value.includes("pull") ? echidnaPullNumber.value.trim() : "",
+]));
+
+// Inspect the request fields so manual CI overrides also receive credentials.
+// Release-only requests must leave the entire CI input group empty.
+const echidnaCiEnabled = computed(() =>
+  [
+    echidnaCiRepo.value,
+    echidnaCiRunId.value,
+    echidnaCiArtifactName.value,
+    echidnaCiArtifactSha256.value,
+    echidnaCiCommit.value,
+  ].some((value) => value.trim()) ||
+  parsedFuzzerVariants.value.some((variant) => variant.base === "echidna" && variant.ci)
+);
+
+const echidnaTokenParameterError = computed(() => {
+  if (!echidnaCiEnabled.value) {
+    return "";
+  }
+  const parameter = echidnaCiTokenSsmParameterName.value.trim();
+  if (!parameter) {
+    return "Ask a maintainer for the Echidna artifact token SSM parameter name, then enter it under advanced settings. Do not enter the token itself.";
+  }
+  if (parameter.length > 200 || !/^\/scfuzzbench\/[A-Za-z0-9_./-]+$/.test(parameter)) {
+    return "The Echidna artifact token parameter must be a path under /scfuzzbench/ (maximum 200 characters).";
+  }
+  return "";
+});
+
+const echidnaRequestError = computed(() => {
+  if (selectedEchidnaOptions.value.includes("pull") &&
+      !/^[1-9][0-9]*$/.test(echidnaPullNumber.value.trim())) {
+    return "Enter a positive Echidna PR number.";
+  }
+  if (echidnaResolveError.value) {
+    return echidnaResolveError.value;
+  }
+  if (selectedEchidnaOptions.value.some((option) => option === "master" || option === "pull") &&
+      resolvedEchidnaSelection.value !== echidnaSelectionKey.value) {
+    return "Wait for the selected Echidna builds to resolve before creating the request.";
+  }
+  return echidnaTokenParameterError.value;
+});
+
+function echidnaPresetsFor(selection: string[]): Record<string, unknown>[] {
+  const presets: Record<string, unknown>[] = [];
+  if (selection.includes("release")) presets.push({ kind: "release", id: "release" });
+  if (selection.includes("master")) {
+    presets.push({ kind: "branch", ref: "master", id: "master" });
+  }
+  if (selection.includes("pull") && /^[0-9]+$/.test(echidnaPullNumber.value.trim())) {
+    presets.push({
+      kind: "pull",
+      number: Number(echidnaPullNumber.value.trim()),
+      id: "pull",
+    });
+  }
+  return presets;
+}
+
+function clearEchidnaBuildFields() {
+  echidnaVersion.value = "";
+  echidnaCiRepo.value = "";
+  echidnaCiRunId.value = "";
+  echidnaCiArtifactName.value = "";
+  echidnaCiArtifactSha256.value = "";
+  echidnaCiCommit.value = "";
+  fuzzerVariantsJson.value = "";
+}
+
+let echidnaResolveToken = 0;
+
+async function resolveEchidnaSelection() {
+  // Invalidate earlier requests even when switching to releases or no Echidna.
+  const token = ++echidnaResolveToken;
+  const selectionKey = echidnaSelectionKey.value;
+  const selection = [...selectedEchidnaOptions.value];
+  const presets = echidnaPresetsFor(selection);
+  echidnaResolveError.value = "";
+
+  if (presets.length === 0) {
+    echidnaBuildStatus.value = {};
+    clearEchidnaBuildFields();
+    return;
+  }
+  // The published release needs no lookup, so avoid spending a request on it.
+  if (presets.length === 1 && presets[0].kind === "release") {
+    echidnaBuildStatus.value = { release: "" };
+    clearEchidnaBuildFields();
+    return;
+  }
+
+  const pending: Record<string, string> = {};
+  for (const preset of presets) {
+    pending[String(preset.id)] = "resolving…";
+  }
+  echidnaBuildStatus.value = pending;
+
+  try {
+    const { githubApi, resolvePreset, buildRequestFields } = await import(
+      "../lib/echidna-presets.js"
+    );
+    const api = githubApi();
+    const builds: ResolvedBuild[] = [];
+    const status: Record<string, string> = {};
+    for (const preset of presets) {
+      const build = (await resolvePreset(api, preset)) as ResolvedBuild;
+      builds.push(build);
+      status[String(preset.id)] =
+        build.kind === "ci"
+          ? `${build.commit!.slice(0, 12)} · ${build.artifact_sha256!.slice(0, 12)}…`
+          : build.version!;
+    }
+    // A newer selection started while this one was in flight.
+    if (token !== echidnaResolveToken) {
+      return;
+    }
+
+    const fields = buildRequestFields(builds);
+    echidnaVersion.value = fields.echidna_version;
+    echidnaCiRepo.value = fields.echidna_ci_repo;
+    echidnaCiRunId.value = fields.echidna_ci_run_id;
+    echidnaCiArtifactName.value = fields.echidna_ci_artifact_name;
+    echidnaCiArtifactSha256.value = fields.echidna_ci_artifact_sha256;
+    echidnaCiCommit.value = fields.echidna_ci_commit;
+    fuzzerVariantsJson.value = fields.fuzzer_variants.length
+      ? JSON.stringify(fields.fuzzer_variants)
+      : "";
+    echidnaBuildStatus.value = status;
+    resolvedEchidnaSelection.value = selectionKey;
+  } catch (error) {
+    if (token !== echidnaResolveToken) {
+      return;
+    }
+    clearEchidnaBuildFields();
+    echidnaBuildStatus.value = {};
+    echidnaResolveError.value =
+      error instanceof Error ? error.message : String(error);
+  }
+}
+
+let echidnaResolveTimer: ReturnType<typeof setTimeout> | undefined;
+
+watch([selectedEchidnaOptions, echidnaPullNumber], () => {
+  // Typing a pull request number should not fire a request per keystroke.
+  clearTimeout(echidnaResolveTimer);
+  ++echidnaResolveToken;
+  resolvedEchidnaSelection.value = "";
+  echidnaResolveError.value = "";
+  echidnaBuildStatus.value = {};
+  clearEchidnaBuildFields();
+  echidnaResolveTimer = setTimeout(resolveEchidnaSelection, 500);
+}, { flush: "sync" });
 
 function normalizeRepoUrl(raw: string): string {
   return raw
@@ -227,9 +415,13 @@ const fuzzerVariantKeys = computed(() =>
     .filter((key) => key.length > 0)
 );
 
-const requestedFuzzerKeys = computed(() =>
-  Array.from(new Set([...participatingFuzzerKeys.value, ...fuzzerVariantKeys.value]))
-);
+const requestedFuzzerKeys = computed(() => {
+  const keys = [...participatingFuzzerKeys.value, ...fuzzerVariantKeys.value];
+  if (selectedEchidnaOptions.value.length > 0) {
+    keys.unshift("echidna");
+  }
+  return Array.from(new Set(keys));
+});
 
 const requestJson = computed(() => {
   const payload: Record<string, unknown> = {
@@ -252,8 +444,8 @@ const requestJson = computed(() => {
     echidna_ci_artifact_name: echidnaCiArtifactName.value.trim(),
     echidna_ci_artifact_sha256: echidnaCiArtifactSha256.value.trim(),
     echidna_ci_commit: echidnaCiCommit.value.trim(),
-    echidna_ci_token_ssm_parameter_name: echidnaCiTokenSsmParameterName.value.trim(),
-    echidna_ci_token_kms_key_arn: echidnaCiTokenKmsKeyArn.value.trim(),
+    echidna_ci_token_ssm_parameter_name: echidnaCiEnabled.value ? echidnaCiTokenSsmParameterName.value.trim() : "",
+    echidna_ci_token_kms_key_arn: echidnaCiEnabled.value ? echidnaCiTokenKmsKeyArn.value.trim() : "",
     medusa_version: medusaVersion.value.trim(),
     medusa_git_repo: medusaGitRepo.value.trim(),
     medusa_git_ref: medusaGitRef.value.trim(),
@@ -298,6 +490,9 @@ const issueBody = computed(() => {
 });
 
 const issueUrl = computed(() => {
+  if (echidnaRequestError.value) {
+    return undefined;
+  }
   const params = new URLSearchParams();
   params.set("title", issueTitle.value);
   params.set("body", issueBody.value);
@@ -390,7 +585,35 @@ const showAdvanced = ref(false);
           <div class="sb-start__label">Fuzzers</div>
           <div class="sb-start__fuzzers">
             <label
-              v-for="fuzzer in selectableFuzzerKeys"
+              v-for="option in echidnaOptions"
+              :key="option.id"
+              class="sb-start__fuzzer-option"
+            >
+              <input
+                v-model="selectedEchidnaOptions"
+                class="sb-start__fuzzer-checkbox"
+                type="checkbox"
+                :value="option.id"
+              />
+              <span>
+                <code>echidna</code> ({{ option.label }})
+                <input
+                  v-if="option.id === 'pull'"
+                  v-model="echidnaPullNumber"
+                  class="sb-start__input sb-start__input--inline"
+                  type="text"
+                  inputmode="numeric"
+                  placeholder="1614"
+                  :disabled="!selectedEchidnaOptions.includes('pull')"
+                />
+                <small v-if="echidnaBuildStatus[option.id]" class="sb-start__build-note">
+                  {{ echidnaBuildStatus[option.id] }}
+                </small>
+              </span>
+            </label>
+
+            <label
+              v-for="fuzzer in otherFuzzerKeys"
               :key="fuzzer"
               class="sb-start__fuzzer-option"
             >
@@ -403,11 +626,22 @@ const showAdvanced = ref(false);
               <span><code>{{ fuzzer }}</code></span>
             </label>
           </div>
+
+          <p v-if="echidnaRequestError" id="echidna-request-error" class="sb-start__hint sb-start__hint--error">
+            {{ echidnaRequestError }}
+          </p>
         </label>
       </div>
 
       <div class="sb-start__actions">
-        <a class="sb-start__button" :href="issueUrl" target="_blank" rel="noreferrer">
+        <a
+          class="sb-start__button"
+          :href="issueUrl"
+          :aria-disabled="echidnaRequestError ? true : undefined"
+          :aria-describedby="echidnaRequestError ? 'echidna-request-error' : undefined"
+          target="_blank"
+          rel="noreferrer"
+        >
           Open GitHub request issue
         </a>
 
@@ -470,7 +704,7 @@ const showAdvanced = ref(false);
               v-model="echidnaCiTokenSsmParameterName"
               class="sb-start__input"
               type="text"
-              placeholder="/scfuzzbench/echidna/actions_token"
+              placeholder="SSM parameter name provided by a maintainer"
             />
           </label>
 
