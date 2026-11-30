@@ -298,8 +298,88 @@ PY
   unset ECHIDNA_CI_TMP_DIR_CLEANUP ECHIDNA_CI_AUTH_CONFIG_CLEANUP
 }
 
+install_cached_echidna_ci_artifact() (
+  require_env ECHIDNA_CI_REPO ECHIDNA_CI_RUN_ID ECHIDNA_CI_ARTIFACT_NAME \
+    ECHIDNA_CI_ARTIFACT_SHA256 ECHIDNA_CI_COMMIT \
+    ECHIDNA_CI_ARTIFACT_BUCKET ECHIDNA_CI_ARTIFACT_KEY
+  local expected_key="echidna-ci-artifacts/${ECHIDNA_CI_RUN_ID}/${ECHIDNA_CI_ARTIFACT_SHA256,,}/archive.zip"
+  if [[ "${ECHIDNA_CI_ARTIFACT_KEY}" != "${expected_key}" ]]; then
+    log "Echidna CI private archive key does not match the requested digest"
+    return 1
+  fi
+  local temp_dir archive provenance expected_repo actual_sha binary_path
+  temp_dir=$(mktemp -d)
+  trap 'rm -rf -- "${temp_dir}"' EXIT
+  archive="${temp_dir}/archive.zip"
+  provenance="${temp_dir}/provenance.json"
+  aws_cli s3api get-object \
+    --bucket "${ECHIDNA_CI_ARTIFACT_BUCKET}" \
+    --key "${ECHIDNA_CI_ARTIFACT_KEY}" \
+    "${archive}" >/dev/null
+  aws_cli s3api get-object \
+    --bucket "${ECHIDNA_CI_ARTIFACT_BUCKET}" \
+    --key "${ECHIDNA_CI_ARTIFACT_KEY%/*}/provenance.json" \
+    "${provenance}" >/dev/null
+  actual_sha=$(sha256sum "${archive}" | awk '{print tolower($1)}')
+  if [[ "${actual_sha}" != "${ECHIDNA_CI_ARTIFACT_SHA256,,}" ]]; then
+    log "Private Echidna CI archive SHA-256 mismatch"
+    return 1
+  fi
+  expected_repo="${ECHIDNA_CI_REPO#https://github.com/}"
+  expected_repo="${expected_repo%.git}"
+  expected_repo="${expected_repo%/}"
+  if ! jq -e \
+    --arg repo "${expected_repo}" \
+    --arg run "${ECHIDNA_CI_RUN_ID}" \
+    --arg commit "${ECHIDNA_CI_COMMIT,,}" \
+    --arg name "${ECHIDNA_CI_ARTIFACT_NAME}" \
+    --arg digest "sha256:${actual_sha}" \
+    '.repository == $repo and .run_id == $run and .commit == $commit and
+     .artifact_name == $name and .artifact_digest == $digest and
+     (.artifact_id | tostring | test("^[1-9][0-9]*$"))' \
+    "${provenance}" >/dev/null; then
+    log "Private Echidna CI provenance does not match requested inputs"
+    return 1
+  fi
+  binary_path=$(python3 /opt/scfuzzbench/extract_echidna_ci_artifact.py \
+    --artifact "${archive}" --destination "${temp_dir}/extracted")
+  install -m 0755 "${binary_path}" "${SCFUZZBENCH_BIN_DIR}/echidna"
+  rm -f -- "${SCFUZZBENCH_BIN_DIR}/echidna-test"
+  local binary_digest binary_version
+  binary_digest=$(sha256sum "${SCFUZZBENCH_BIN_DIR}/echidna" | awk '{print tolower($1)}')
+  binary_version=$(echidna --version 2>&1 | head -n 1 || true)
+  if [[ -z "${binary_version}" ]]; then
+    log "Installed Echidna CI binary did not report a version"
+    return 1
+  fi
+  printf '%s\n' "${ECHIDNA_CI_COMMIT,,}" >"${SCFUZZBENCH_ROOT}/echidna_ci_commit"
+  jq -n \
+    --arg repo "${ECHIDNA_CI_REPO}" \
+    --arg run "${ECHIDNA_CI_RUN_ID}" \
+    --arg commit "${ECHIDNA_CI_COMMIT,,}" \
+    --arg name "${ECHIDNA_CI_ARTIFACT_NAME}" \
+    --arg sha "${actual_sha}" \
+    --arg id "$(jq -r '.artifact_id' "${provenance}")" \
+    --arg binary_sha "${binary_digest}" \
+    --arg version "${binary_version}" \
+    '{schema_version: 1, tool: "echidna",
+      install_mode: "private-cached-github-actions-artifact",
+      repository: $repo, workflow_run_id: $run, commit: $commit,
+      artifact: {id: $id, name: $name, sha256: $sha, api_digest: ("sha256:" + $sha)},
+      platform: {os: "linux", arch: "x86_64"},
+      binary: {name: "echidna", sha256: $binary_sha, version: $version}}' \
+    >"${SCFUZZBENCH_LOG_DIR}/tool_provenance.json"
+  log "Installed cached Echidna CI commit ${ECHIDNA_CI_COMMIT,,}"
+  rm -rf -- "${temp_dir}"
+  trap - EXIT
+)
+
 if [[ -n "${ECHIDNA_CI_REPO:-}" ]]; then
-  install_echidna_ci_artifact
+  if is_local_mode; then
+    install_echidna_ci_artifact
+  else
+    install_cached_echidna_ci_artifact
+  fi
   exit 0
 fi
 

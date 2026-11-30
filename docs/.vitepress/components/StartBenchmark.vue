@@ -2,7 +2,6 @@
 import { computed, ref, watch } from "vue";
 import targetManifest from "../../../benchmarks/targets.json";
 import ec2Pricing from "../generated/ec2-pricing.json";
-import benchmarkDefaults from "../generated/benchmark-defaults.json";
 
 type BenchmarkType = "property" | "optimization";
 type Ec2PricingTable = Record<string, number>;
@@ -85,9 +84,6 @@ const echidnaCiRunId = ref("");
 const echidnaCiArtifactName = ref("");
 const echidnaCiArtifactSha256 = ref("");
 const echidnaCiCommit = ref("");
-// The authenticated docs build fills this only after checking SSM metadata.
-const echidnaCiTokenSsmParameterName = ref(benchmarkDefaults.echidna_ci_token_ssm_parameter_name);
-const echidnaCiTokenKmsKeyArn = ref("");
 const medusaVersion = ref("");
 const medusaGitRepo = ref("");
 const medusaGitRef = ref("");
@@ -146,20 +142,6 @@ const echidnaCiEnabled = computed(() =>
   parsedFuzzerVariants.value.some((variant) => variant.base === "echidna" && variant.ci)
 );
 
-const echidnaTokenParameterError = computed(() => {
-  if (!echidnaCiEnabled.value) {
-    return "";
-  }
-  const parameter = echidnaCiTokenSsmParameterName.value.trim();
-  if (!parameter) {
-    return "Ask a maintainer for the Echidna artifact token SSM parameter name, then enter it under advanced settings. Do not enter the token itself.";
-  }
-  if (parameter.length > 200 || !/^\/scfuzzbench\/[A-Za-z0-9_./-]+$/.test(parameter)) {
-    return "The Echidna artifact token parameter must be a path under /scfuzzbench/ (maximum 200 characters).";
-  }
-  return "";
-});
-
 const echidnaRequestError = computed(() => {
   if (selectedEchidnaOptions.value.includes("pull") &&
       !/^[1-9][0-9]*$/.test(echidnaPullNumber.value.trim())) {
@@ -172,7 +154,7 @@ const echidnaRequestError = computed(() => {
       resolvedEchidnaSelection.value !== echidnaSelectionKey.value) {
     return "Wait for the selected Echidna builds to resolve before creating the request.";
   }
-  return echidnaTokenParameterError.value;
+  return "";
 });
 
 function echidnaPresetsFor(selection: string[]): Record<string, unknown>[] {
@@ -444,8 +426,6 @@ const requestJson = computed(() => {
     echidna_ci_artifact_name: echidnaCiArtifactName.value.trim(),
     echidna_ci_artifact_sha256: echidnaCiArtifactSha256.value.trim(),
     echidna_ci_commit: echidnaCiCommit.value.trim(),
-    echidna_ci_token_ssm_parameter_name: echidnaCiEnabled.value ? echidnaCiTokenSsmParameterName.value.trim() : "",
-    echidna_ci_token_kms_key_arn: echidnaCiEnabled.value ? echidnaCiTokenKmsKeyArn.value.trim() : "",
     medusa_version: medusaVersion.value.trim(),
     medusa_git_repo: medusaGitRepo.value.trim(),
     medusa_git_ref: medusaGitRef.value.trim(),
@@ -696,26 +676,6 @@ const showAdvanced = ref(false);
           <label class="sb-start__field">
             <div class="sb-start__label">Echidna CI full commit SHA</div>
             <input v-model="echidnaCiCommit" class="sb-start__input" type="text" />
-          </label>
-
-          <label class="sb-start__field">
-            <div class="sb-start__label">Echidna artifact token SSM parameter</div>
-            <input
-              v-model="echidnaCiTokenSsmParameterName"
-              class="sb-start__input"
-              type="text"
-              placeholder="SSM parameter name provided by a maintainer"
-            />
-          </label>
-
-          <label class="sb-start__field">
-            <div class="sb-start__label">Echidna token KMS key ARN (optional)</div>
-            <input
-              v-model="echidnaCiTokenKmsKeyArn"
-              class="sb-start__input"
-              type="text"
-              placeholder="Blank for the aws/ssm managed key"
-            />
           </label>
 
           <label class="sb-start__field">

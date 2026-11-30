@@ -62,6 +62,8 @@ IMMUTABLE_FUZZER_ENV_KEYS = {
     "AWS_SECRET_ACCESS_KEY",
     "AWS_SESSION_TOKEN",
     "ECHIDNA_CI_ARTIFACT_NAME",
+    "ECHIDNA_CI_ARTIFACT_BUCKET",
+    "ECHIDNA_CI_ARTIFACT_KEY",
     "ECHIDNA_CI_ARTIFACT_SHA256",
     "ECHIDNA_CI_COMMIT",
     "ECHIDNA_CI_REPO",
@@ -480,7 +482,6 @@ def normalize_tool_sources(values: dict[str, str]) -> dict[str, str]:
                 "echidna_ci_artifact_name",
                 "echidna_ci_artifact_sha256",
                 "echidna_ci_commit",
-                "echidna_ci_token_ssm_parameter_name",
             ),
         },
         "medusa": {
@@ -533,7 +534,13 @@ def normalize_tool_sources(values: dict[str, str]) -> dict[str, str]:
                 raise ValueError(f"{key} must be a single line")
             if len(raw_value) > 500:
                 raise ValueError(f"{key} is too long")
-            output[key] = raw_value
+            # Old requests may still include these now-ignored credential
+            # fields. Never forward request-controlled credential settings.
+            if key not in (
+                "echidna_ci_token_ssm_parameter_name",
+                "echidna_ci_token_kms_key_arn",
+            ):
+                output[key] = raw_value
 
     output["medusa_go_version"] = output["medusa_go_version"] or "1.24.0"
     output["medusa_go_sha256"] = (
@@ -631,9 +638,7 @@ def validate_fuzzer_variants(value: Any) -> list[dict[str, Any]]:
             raise ValueError(f"duplicate fuzzer variant key: {key!r}")
         seen.add(key)
         # A variant may instead pin a bleeding-edge CI build of its base. The
-        # repository and token parameter are inherited from the run-level
-        # Echidna CI inputs, so the instance role still reads exactly one SSM
-        # parameter.
+        # repository is inherited from the run-level Echidna CI inputs.
         ci = entry.get("ci", {})
         if ci is None:
             ci = {}
@@ -886,16 +891,14 @@ def validate_benchmark_inputs(values: dict[str, str]) -> dict[str, Any]:
         "ECHIDNA_CI_ARTIFACT_NAME",
         "ECHIDNA_CI_ARTIFACT_SHA256",
         "ECHIDNA_CI_COMMIT",
-        "ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME",
     )
     echidna_ci = {name: value(name) for name in echidna_ci_names}
     echidna_count = sum(bool(item) for item in echidna_ci.values())
     if echidna_count not in {0, len(echidna_ci_names)}:
         raise ValueError(
             "Echidna CI mode requires repo, run ID, artifact name, artifact "
-            "SHA-256, full commit, and token SSM parameter together"
+            "SHA-256, and full commit together"
         )
-    echidna_kms_arn = value("ECHIDNA_CI_TOKEN_KMS_KEY_ARN")
     if echidna_count:
         if value("ECHIDNA_VERSION"):
             raise ValueError(
@@ -927,24 +930,8 @@ def validate_benchmark_inputs(values: dict[str, str]) -> dict[str, Any]:
             r"[A-Fa-f0-9]{40}", echidna_ci["ECHIDNA_CI_COMMIT"]
         ):
             raise ValueError("echidna_ci_commit must be a full commit SHA")
-        if not re.fullmatch(
-            r"/scfuzzbench/[A-Za-z0-9_./-]+",
-            echidna_ci["ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME"],
-        ):
-            raise ValueError(
-                "echidna_ci_token_ssm_parameter_name must start with /scfuzzbench/"
-            )
-    elif echidna_kms_arn:
-        raise ValueError(
-            "echidna_ci_token_kms_key_arn requires Echidna CI artifact mode"
-        )
-    if echidna_kms_arn and not re.fullmatch(
-        r"arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Fa-f0-9-]{36}",
-        echidna_kms_arn,
-    ):
-        raise ValueError("echidna_ci_token_kms_key_arn must be an exact KMS key ARN")
 
-    # A variant CI build inherits the repository and token parameter, so the
+    # A variant CI build inherits the repository, so the
     # run-level Echidna CI inputs must be present.
     variant_ci_keys = [variant["key"] for variant in variants if variant["ci"]]
     if variant_ci_keys and not echidna_count:

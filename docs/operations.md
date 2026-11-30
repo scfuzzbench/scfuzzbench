@@ -45,7 +45,8 @@ Rules:
 - `ci` pins an Echidna CI-artifact build for that variant instead of a release,
   which is how one benchmark compares two Echidna builds (say master against a
   PR). It takes `run_id`, `artifact_name`, `artifact_sha256` and `commit`; the
-  repository and token parameter are inherited from the run-level
+  repository is inherited from the run-level inputs; the token is configured
+  centrally on the launcher.
   `echidna_ci_*` inputs, so the instance role still reads one SSM parameter.
 - `source` is the Medusa equivalent: `git_ref` and `git_commit`, with the
   repository and Go toolchain pin inherited from the run-level `medusa_git_*`
@@ -281,73 +282,38 @@ Provide all of:
   add new names there only after verifying their binary archive layout.
 - `echidna_ci_artifact_sha256`: the artifact API `digest` without `sha256:`.
 - `echidna_ci_commit`: full 40-character run head commit.
-- `echidna_ci_token_ssm_parameter_name`: a SecureString containing a token with
-  Actions read access to that repository.
-- `echidna_ci_token_kms_key_arn` (optional): the exact customer-managed KMS key
-  ARN used by that SecureString. Leave blank for the account's AWS-managed
-  `alias/aws/ssm` key.
+The request includes artifact identity and its expected SHA-256, but no
+credential reference. The trusted launcher reads the repository variable
+`ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME` and resolves that SecureString only when
+the archive is not already cached. Its AWS credentials need `ssm:GetParameter`
+and, for a customer-managed SSM key, `kms:Decrypt`. Request authors never
+supply the parameter name.
 
-GitHub Actions artifacts expire. Inspect the run before requesting a paid
-benchmark:
+Configure `SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET` as a repository variable naming
+a private bucket distinct from the public results bucket. The current
+`scfuzzbench-archive` bucket has all four S3 public access blocks enabled and
+default SSE-S3 encryption. The admission job checks the bucket's public-access
+settings and policy before using it. It stores original ZIPs and provenance at
+`echidna-ci-artifacts/<upstream-run-id>/<sha256>/`. Archive writes are
+conditional, so a selected source is acquired only once and the same inputs can
+be reused after the upstream Actions artifact expires. There is no automatic
+expiration for this prefix; deleting cached objects prevents later reruns after
+the upstream copy expires. The existing archive bucket has no versioning or
+lifecycle rule. Operators should retain this prefix for as long as reruns may
+be needed and enable versioning before relying on rollback of deleted objects.
+This change adds no bucket or Terraform backend resources and does not migrate
+state. Only per-run instance IAM policies gain exact-key read access to the
+selected private archives.
 
-```bash
-repo=crytic/echidna
-run_id=<run-id>
-artifact=echidna-Linux
-gh api "repos/$repo/actions/runs/$run_id" \
-  --jq '{status,conclusion,head_sha,repository:.repository.full_name}'
-gh api "repos/$repo/actions/runs/$run_id/artifacts?name=$artifact" \
-  --jq '.artifacts[] | {id,name,digest,expired,expires_at,size_in_bytes,workflow_run}'
-```
+Acquisition happens before the capacity reservation and before Terraform
+creates any instance. The launcher checks repository, Actions run and commit,
+artifact ID, API digest, downloaded ZIP digest, and cache provenance. Echidna
+CI instances receive read access only to their exact archive and provenance
+objects. They re-check the SHA-256 and provenance before extracting the Linux
+x86-64 binary. They receive no GitHub artifact token or SSM permission for it.
 
-The launch workflow uses its automatic `GITHUB_TOKEN` for public build metadata
-checks to avoid sharing the runner IP's anonymous API quota. Local preflight
-checks also accept `GH_TOKEN`. This metadata token is separate from the SSM
-credential used by benchmark instances to download artifacts.
-
-Store the token separately in the benchmark AWS account and region; put only its
-parameter name in a public benchmark request. The name below is an example,
-not a parameter created by Terraform:
-
-```bash
-aws ssm put-parameter \
-  --region "$AWS_REGION" \
-  --name /scfuzzbench/echidna/actions_token \
-  --type SecureString \
-  --value "$ECHIDNA_ACTIONS_TOKEN" \
-  --overwrite
-```
-
-Set the repository Actions variable `ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME` to
-the actual parameter name, then run the **Docs Site** workflow. The authenticated
-docs build checks its existence and `SecureString` type before publishing the
-name as the Start Benchmark default. If the variable is unset or verification
-fails, the site still builds with an empty default and CI requests require a
-maintainer-provided parameter name. It never publishes the token value.
-
-The launch workflow repeats this check before reserving capacity or creating
-instances, including for manually entered parameter names. Both checks need
-`ssm:GetParameter` on the exact parameter for the workflow's AWS credentials.
-They request metadata without decryption; they do not test the token's GitHub
-permissions or the future instance role's KMS access. To check a name locally:
-
-```bash
-python3 scripts/echidna_ci_credentials.py check \
-  --parameter "$ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME" \
-  --region "$AWS_REGION"
-```
-
-Only Echidna artifact instances use the dedicated CI instance profile. It grants
-`ssm:GetParameter` only for the configured parameter ARN; stable Echidna and
-other fuzzer instances receive no access to that token. With a customer-managed
-KMS key, the profile grants `kms:Decrypt` only for the exact key ARN and only
-when the encryption context is the exact parameter ARN via regional SSM.
-Aliases and wildcard KMS permissions are rejected.
-At boot the installer re-checks repository, run success, head commit, artifact
-identity, expiry, API digest, downloaded ZIP digest, archive safety, and the
-binary's Linux x86-64 ELF identity. Authentication is held in a temporary
-mode-`0600` curl config that is deleted immediately after download. The
-canonical installed command is `echidna`.
+For local runs, `ECHIDNA_CI_TOKEN` still lets the local installer fetch an
+upstream artifact directly. The cloud path always uses the private cache.
 
 ### Medusa source build
 
@@ -386,8 +352,11 @@ immutable ID such as `gh-123456789-1` and forces the backend key to
 `runs/<run_id>/terraform.tfstate`. `terraform init` uses `-reconfigure`; it
 never migrates or copies the legacy `scfuzzbench/terraform.tfstate`.
 
-The artifact bucket and state backend are pre-existing shared infrastructure.
+The public artifact bucket, private Echidna CI archive bucket, and state
+backend are pre-existing shared infrastructure.
 Cloud dispatch hard-requires `SCFUZZBENCH_BUCKET` and `TF_BACKEND_CONFIG`.
+Echidna CI runs also require the repository variable
+`SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET`.
 Because `existing_bucket_name` is always set, a run plan owns no S3 bucket,
 bucket policy, or public-access configuration. A plan guard rejects shared S3
 resources before apply or cleanup.

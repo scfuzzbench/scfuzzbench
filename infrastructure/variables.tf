@@ -183,9 +183,20 @@ variable "echidna_ci_commit" {
   }
 }
 
+variable "echidna_ci_artifact_bucket" {
+  type        = string
+  description = "Existing private S3 bucket holding verified Echidna CI archives and provenance. Must differ from the public results bucket."
+  default     = ""
+
+  validation {
+    condition     = var.echidna_ci_artifact_bucket == "" || can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.echidna_ci_artifact_bucket))
+    error_message = "echidna_ci_artifact_bucket must be a valid S3 bucket name."
+  }
+}
+
 variable "echidna_ci_token_ssm_parameter_name" {
   type        = string
-  description = "SecureString parameter containing a token with Actions read access. Only the parameter name enters Terraform state."
+  description = "Deprecated, ignored input retained to read older saved Terraform variables. The trusted launcher now resolves this credential."
   default     = ""
 
   validation {
@@ -196,7 +207,7 @@ variable "echidna_ci_token_ssm_parameter_name" {
 
 variable "echidna_ci_token_kms_key_arn" {
   type        = string
-  description = "Optional exact customer-managed KMS key ARN for the Echidna token SecureString. Blank uses the account's aws/ssm managed key."
+  description = "Deprecated, ignored input retained to read older saved Terraform variables."
   default     = ""
 
   validation {
@@ -471,6 +482,8 @@ variable "fuzzer_env" {
       "ECHIDNA_CI_REPO",
       "ECHIDNA_CI_RUN_ID",
       "ECHIDNA_CI_ARTIFACT_NAME",
+      "ECHIDNA_CI_ARTIFACT_BUCKET",
+      "ECHIDNA_CI_ARTIFACT_KEY",
       "ECHIDNA_CI_ARTIFACT_SHA256",
       "ECHIDNA_CI_COMMIT",
       "ECHIDNA_CI_TOKEN_KMS_KEY_ARN",
@@ -701,7 +714,7 @@ variable "fuzzer_variants" {
   }
 
   # A variant may instead pin a bleeding-edge CI build of its base fuzzer. The
-  # repository and token parameter are inherited from the run-level Echidna CI
+  # repository is inherited from the run-level Echidna CI
   # inputs, so the instance role still reads exactly one SSM parameter.
   validation {
     condition = alltrue([

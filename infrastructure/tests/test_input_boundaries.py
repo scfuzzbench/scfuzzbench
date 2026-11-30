@@ -289,7 +289,6 @@ class TerraformInputBoundaryTests(unittest.TestCase):
                 "echidna_ci_repo",
                 "echidna_ci_run_id",
                 "echidna_ci_sha256",
-                "echidna_ci_token_kms_key_arn",
                 "echidna_version",
                 "foundry_git_ref",
                 "foundry_git_repo",
@@ -764,7 +763,8 @@ locals {
                 "ECHIDNA_CI_ARTIFACT_NAME",
                 "ECHIDNA_CI_ARTIFACT_SHA256",
                 "ECHIDNA_CI_COMMIT",
-                "ECHIDNA_CI_TOKEN_SSM_PARAMETER",
+                "ECHIDNA_CI_ARTIFACT_BUCKET",
+                "ECHIDNA_CI_ARTIFACT_KEY",
             ):
                 with self.subTest(ci_variable=ci_variable):
                     self.assertIn(

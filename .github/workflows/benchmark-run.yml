@@ -179,12 +179,12 @@ on:
         type: string
         default: ""
       echidna_ci_token_ssm_parameter_name:
-        description: "SecureString path containing a token with Actions read access."
+        description: "Deprecated and ignored. The launcher uses a repository variable."
         required: false
         type: string
         default: ""
       echidna_ci_token_kms_key_arn:
-        description: "Optional exact customer-managed KMS key ARN for the token SecureString."
+        description: "Deprecated and ignored."
         required: false
         type: string
         default: ""
@@ -299,8 +299,6 @@ jobs:
       echidna_ci_artifact_name: ${{ steps.tool_sources.outputs.echidna_ci_artifact_name }}
       echidna_ci_artifact_sha256: ${{ steps.tool_sources.outputs.echidna_ci_artifact_sha256 }}
       echidna_ci_commit: ${{ steps.tool_sources.outputs.echidna_ci_commit }}
-      echidna_ci_token_ssm_parameter_name: ${{ steps.tool_sources.outputs.echidna_ci_token_ssm_parameter_name }}
-      echidna_ci_token_kms_key_arn: ${{ steps.tool_sources.outputs.echidna_ci_token_kms_key_arn }}
       medusa_git_repo: ${{ steps.tool_sources.outputs.medusa_git_repo }}
       medusa_git_ref: ${{ steps.tool_sources.outputs.medusa_git_ref }}
       medusa_git_commit: ${{ steps.tool_sources.outputs.medusa_git_commit }}
@@ -335,8 +333,6 @@ jobs:
           CALL_ECHIDNA_CI_ARTIFACT_NAME: ${{ inputs.echidna_ci_artifact_name }}
           CALL_ECHIDNA_CI_ARTIFACT_SHA256: ${{ inputs.echidna_ci_artifact_sha256 }}
           CALL_ECHIDNA_CI_COMMIT: ${{ inputs.echidna_ci_commit }}
-          CALL_ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ inputs.echidna_ci_token_ssm_parameter_name }}
-          CALL_ECHIDNA_CI_TOKEN_KMS_KEY_ARN: ${{ inputs.echidna_ci_token_kms_key_arn }}
           CALL_MEDUSA_GIT_REPO: ${{ inputs.medusa_git_repo }}
           CALL_MEDUSA_GIT_REF: ${{ inputs.medusa_git_ref }}
           CALL_MEDUSA_GIT_COMMIT: ${{ inputs.medusa_git_commit }}
@@ -392,8 +388,6 @@ jobs:
           ECHIDNA_CI_ARTIFACT_NAME: ${{ steps.tool_sources.outputs.echidna_ci_artifact_name }}
           ECHIDNA_CI_ARTIFACT_SHA256: ${{ steps.tool_sources.outputs.echidna_ci_artifact_sha256 }}
           ECHIDNA_CI_COMMIT: ${{ steps.tool_sources.outputs.echidna_ci_commit }}
-          ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ steps.tool_sources.outputs.echidna_ci_token_ssm_parameter_name }}
-          ECHIDNA_CI_TOKEN_KMS_KEY_ARN: ${{ steps.tool_sources.outputs.echidna_ci_token_kms_key_arn }}
           MEDUSA_VERSION: ${{ steps.resolve_versions.outputs.medusa_version }}
           MEDUSA_GIT_REPO: ${{ steps.tool_sources.outputs.medusa_git_repo }}
           MEDUSA_GIT_REF: ${{ steps.tool_sources.outputs.medusa_git_ref }}
@@ -426,6 +420,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/validate_bleeding_edge_tools.py \
+            --skip-echidna \
             --echidna-ci-repo "${ECHIDNA_CI_REPO}" \
             --echidna-ci-run-id "${ECHIDNA_CI_RUN_ID}" \
             --echidna-ci-artifact-name "${ECHIDNA_CI_ARTIFACT_NAME}" \
@@ -466,6 +461,7 @@ jobs:
       AWS_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
       MAX_CONCURRENT_RUNS: ${{ vars.SCFUZZBENCH_MAX_CONCURRENT_RUNS || '1' }}
       SCFUZZBENCH_BUCKET: ${{ secrets.SCFUZZBENCH_BUCKET }}
+      SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET: ${{ vars.SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET }}
     steps:
       - name: Checkout (tarball)
         timeout-minutes: 5
@@ -489,14 +485,30 @@ jobs:
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Verify Echidna CI token parameter before provisioning
-        if: ${{ needs.prepare-run.outputs.echidna_ci_repo != '' }}
+      - name: Acquire verified Echidna CI archives before capacity reservation
         env:
-          ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ needs.prepare-run.outputs.echidna_ci_token_ssm_parameter_name }}
+          ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ vars.ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME }}
+          ECHIDNA_CI_REPO: ${{ needs.prepare-run.outputs.echidna_ci_repo }}
+          ECHIDNA_CI_RUN_ID: ${{ needs.prepare-run.outputs.echidna_ci_run_id }}
+          ECHIDNA_CI_ARTIFACT_NAME: ${{ needs.prepare-run.outputs.echidna_ci_artifact_name }}
+          ECHIDNA_CI_ARTIFACT_SHA256: ${{ needs.prepare-run.outputs.echidna_ci_artifact_sha256 }}
+          ECHIDNA_CI_COMMIT: ${{ needs.prepare-run.outputs.echidna_ci_commit }}
+          FUZZERS_JSON: ${{ inputs.fuzzers_json }}
+          FUZZER_VARIANTS_JSON: ${{ inputs.fuzzer_variants_json }}
         run: |
-          python3 scripts/echidna_ci_credentials.py check \
+          set -euo pipefail
+          python3 scripts/acquire_echidna_ci_artifacts.py \
+            --bucket "${SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET}" \
+            --public-bucket "${SCFUZZBENCH_BUCKET}" \
+            --region "${AWS_REGION}" \
             --parameter "${ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME}" \
-            --region "${AWS_REGION}"
+            --repo "${ECHIDNA_CI_REPO}" \
+            --run-id "${ECHIDNA_CI_RUN_ID}" \
+            --artifact-name "${ECHIDNA_CI_ARTIFACT_NAME}" \
+            --artifact-sha256 "${ECHIDNA_CI_ARTIFACT_SHA256}" \
+            --commit "${ECHIDNA_CI_COMMIT}" \
+            --fuzzers-json "${FUZZERS_JSON}" \
+            --variants-json "${FUZZER_VARIANTS_JSON}"
 
       - name: Prepare recoverable run metadata
         env:
@@ -508,8 +520,6 @@ jobs:
           ECHIDNA_CI_ARTIFACT_NAME: ${{ needs.prepare-run.outputs.echidna_ci_artifact_name }}
           ECHIDNA_CI_ARTIFACT_SHA256: ${{ needs.prepare-run.outputs.echidna_ci_artifact_sha256 }}
           ECHIDNA_CI_COMMIT: ${{ needs.prepare-run.outputs.echidna_ci_commit }}
-          ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ needs.prepare-run.outputs.echidna_ci_token_ssm_parameter_name }}
-          ECHIDNA_CI_TOKEN_KMS_KEY_ARN: ${{ needs.prepare-run.outputs.echidna_ci_token_kms_key_arn }}
           FOUNDRY_GIT_REF: ${{ inputs.foundry_git_ref }}
           FOUNDRY_GIT_REPO: ${{ inputs.foundry_git_repo }}
           FUZZERS_JSON: ${{ inputs.fuzzers_json }}
@@ -617,8 +627,7 @@ jobs:
               "ECHIDNA_CI_ARTIFACT_NAME": "echidna_ci_artifact_name",
               "ECHIDNA_CI_ARTIFACT_SHA256": "echidna_ci_artifact_sha256",
               "ECHIDNA_CI_COMMIT": "echidna_ci_commit",
-              "ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME": "echidna_ci_token_ssm_parameter_name",
-              "ECHIDNA_CI_TOKEN_KMS_KEY_ARN": "echidna_ci_token_kms_key_arn",
+              "SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET": "echidna_ci_artifact_bucket",
               "MEDUSA_VERSION": "medusa_version",
               "MEDUSA_GIT_REPO": "medusa_git_repo",
               "MEDUSA_GIT_REF": "medusa_git_ref",
@@ -675,6 +684,7 @@ jobs:
     env:
       AWS_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
       SCFUZZBENCH_BUCKET: ${{ secrets.SCFUZZBENCH_BUCKET }}
+      SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET: ${{ vars.SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET }}
     steps:
       - name: Checkout (tarball)
         timeout-minutes: 5
@@ -699,8 +709,6 @@ jobs:
           ECHIDNA_CI_ARTIFACT_NAME: ${{ needs.prepare-run.outputs.echidna_ci_artifact_name }}
           ECHIDNA_CI_ARTIFACT_SHA256: ${{ needs.prepare-run.outputs.echidna_ci_artifact_sha256 }}
           ECHIDNA_CI_COMMIT: ${{ needs.prepare-run.outputs.echidna_ci_commit }}
-          ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ needs.prepare-run.outputs.echidna_ci_token_ssm_parameter_name }}
-          ECHIDNA_CI_TOKEN_KMS_KEY_ARN: ${{ needs.prepare-run.outputs.echidna_ci_token_kms_key_arn }}
           MEDUSA_GIT_REPO: ${{ needs.prepare-run.outputs.medusa_git_repo }}
           MEDUSA_GIT_REF: ${{ needs.prepare-run.outputs.medusa_git_ref }}
           MEDUSA_GIT_COMMIT: ${{ needs.prepare-run.outputs.medusa_git_commit }}
@@ -861,8 +869,6 @@ jobs:
           ECHIDNA_CI_ARTIFACT_NAME: ${{ steps.tool_sources.outputs.echidna_ci_artifact_name }}
           ECHIDNA_CI_ARTIFACT_SHA256: ${{ steps.tool_sources.outputs.echidna_ci_artifact_sha256 }}
           ECHIDNA_CI_COMMIT: ${{ steps.tool_sources.outputs.echidna_ci_commit }}
-          ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ steps.tool_sources.outputs.echidna_ci_token_ssm_parameter_name }}
-          ECHIDNA_CI_TOKEN_KMS_KEY_ARN: ${{ steps.tool_sources.outputs.echidna_ci_token_kms_key_arn }}
           MEDUSA_VERSION: ${{ needs.prepare-run.outputs.medusa_version }}
           MEDUSA_GIT_REPO: ${{ steps.tool_sources.outputs.medusa_git_repo }}
           MEDUSA_GIT_REF: ${{ steps.tool_sources.outputs.medusa_git_ref }}
@@ -933,21 +939,19 @@ jobs:
             "${ECHIDNA_CI_RUN_ID}" \
             "${ECHIDNA_CI_ARTIFACT_NAME}" \
             "${ECHIDNA_CI_ARTIFACT_SHA256}" \
-            "${ECHIDNA_CI_COMMIT}" \
-            "${ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME}"; do
+            "${ECHIDNA_CI_COMMIT}"; do
             [[ -z "${value}" ]] || echidna_ci_count=$((echidna_ci_count + 1))
           done
-          if (( echidna_ci_count != 0 && echidna_ci_count != 6 )); then
-            fail "Echidna CI mode requires repo, run ID, artifact name, artifact SHA-256, full commit, and token SSM parameter together"
+          if (( echidna_ci_count != 0 && echidna_ci_count != 5 )); then
+            fail "Echidna CI mode requires repo, run ID, artifact name, artifact SHA-256, and full commit together"
           fi
-          if (( echidna_ci_count == 6 )); then
+          if (( echidna_ci_count == 5 )); then
             [[ -z "${ECHIDNA_VERSION}" ]] || fail "echidna_version and Echidna CI artifact mode are mutually exclusive"
             require_safe "echidna_ci_repo" "${ECHIDNA_CI_REPO}"
             require_safe "echidna_ci_run_id" "${ECHIDNA_CI_RUN_ID}"
             require_safe "echidna_ci_artifact_name" "${ECHIDNA_CI_ARTIFACT_NAME}"
             require_safe "echidna_ci_artifact_sha256" "${ECHIDNA_CI_ARTIFACT_SHA256}"
             require_safe "echidna_ci_commit" "${ECHIDNA_CI_COMMIT}"
-            require_safe "echidna_ci_token_ssm_parameter_name" "${ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME}"
             [[ "${ECHIDNA_CI_REPO}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(\.git)?/?$ ]] \
               || fail "echidna_ci_repo must be https://github.com/<org>/<repo>"
             [[ "${ECHIDNA_CI_RUN_ID}" =~ ^[1-9][0-9]*$ ]] \
@@ -958,16 +962,6 @@ jobs:
               || fail "echidna_ci_artifact_sha256 must be a 64-character digest"
             [[ "${ECHIDNA_CI_COMMIT}" =~ ^[A-Fa-f0-9]{40}$ ]] \
               || fail "echidna_ci_commit must be a full 40-character SHA"
-            [[ "${ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME}" =~ ^/scfuzzbench/[A-Za-z0-9_./-]+$ ]] \
-              || fail "echidna_ci_token_ssm_parameter_name must start with /scfuzzbench/"
-            if [[ -n "${ECHIDNA_CI_TOKEN_KMS_KEY_ARN}" ]]; then
-              require_safe "echidna_ci_token_kms_key_arn" "${ECHIDNA_CI_TOKEN_KMS_KEY_ARN}"
-              [[ "${ECHIDNA_CI_TOKEN_KMS_KEY_ARN}" =~ ^arn:aws:kms:[a-z0-9-]+:[0-9]{12}:key/[A-Fa-f0-9-]{36}$ ]] \
-                || fail "echidna_ci_token_kms_key_arn must be an exact customer-managed KMS key ARN"
-            fi
-          fi
-          if [[ -n "${ECHIDNA_CI_TOKEN_KMS_KEY_ARN}" ]] && (( echidna_ci_count != 6 )); then
-            fail "echidna_ci_token_kms_key_arn requires Echidna CI artifact mode"
           fi
 
           if [[ -n "${MEDUSA_VERSION}" ]]; then
@@ -1129,6 +1123,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/validate_bleeding_edge_tools.py \
+            --skip-echidna \
             --echidna-ci-repo "${ECHIDNA_CI_REPO}" \
             --echidna-ci-run-id "${ECHIDNA_CI_RUN_ID}" \
             --echidna-ci-artifact-name "${ECHIDNA_CI_ARTIFACT_NAME}" \
@@ -1162,8 +1157,6 @@ jobs:
           ECHIDNA_CI_ARTIFACT_NAME: ${{ steps.tool_sources.outputs.echidna_ci_artifact_name }}
           ECHIDNA_CI_ARTIFACT_SHA256: ${{ steps.tool_sources.outputs.echidna_ci_artifact_sha256 }}
           ECHIDNA_CI_COMMIT: ${{ steps.tool_sources.outputs.echidna_ci_commit }}
-          ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME: ${{ steps.tool_sources.outputs.echidna_ci_token_ssm_parameter_name }}
-          ECHIDNA_CI_TOKEN_KMS_KEY_ARN: ${{ steps.tool_sources.outputs.echidna_ci_token_kms_key_arn }}
           MEDUSA_VERSION: ${{ needs.prepare-run.outputs.medusa_version }}
           MEDUSA_GIT_REPO: ${{ steps.tool_sources.outputs.medusa_git_repo }}
           MEDUSA_GIT_REF: ${{ steps.tool_sources.outputs.medusa_git_ref }}
@@ -1224,11 +1217,8 @@ jobs:
               -var "echidna_ci_artifact_name=${ECHIDNA_CI_ARTIFACT_NAME}"
               -var "echidna_ci_artifact_sha256=${ECHIDNA_CI_ARTIFACT_SHA256}"
               -var "echidna_ci_commit=${ECHIDNA_CI_COMMIT}"
-              -var "echidna_ci_token_ssm_parameter_name=${ECHIDNA_CI_TOKEN_SSM_PARAMETER_NAME}"
+              -var "echidna_ci_artifact_bucket=${SCFUZZBENCH_PRIVATE_ARTIFACT_BUCKET}"
             )
-            if [[ -n "${ECHIDNA_CI_TOKEN_KMS_KEY_ARN}" ]]; then
-              tf_args+=(-var "echidna_ci_token_kms_key_arn=${ECHIDNA_CI_TOKEN_KMS_KEY_ARN}")
-            fi
           fi
           if [[ -n "${MEDUSA_VERSION}" ]]; then
             tf_args+=(-var "medusa_version=${MEDUSA_VERSION}")
