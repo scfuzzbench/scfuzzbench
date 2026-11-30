@@ -1,5 +1,6 @@
 """Closing a benchmark request only once its run page is actually served."""
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -206,6 +207,15 @@ class RequestWorkflowContractTests(unittest.TestCase):
         self.assertIn("announce-published-runs:", self.docs)
         self.assertIn("scripts/announce_published_runs.py", self.docs)
         self.assertIn("issues: write", self.docs)
+
+    def test_spoofed_bot_markers_cannot_hijack_request_updates(self):
+        selectors = re.findall(
+            r"const existing = comments\.find\(([\s\S]*?)\);", self.workflow
+        )
+        self.assertEqual(len(selectors), 2)
+        self.assertTrue(
+            all('(c.user || {}).login === "github-actions[bot]"' in selector for selector in selectors)
+        )
 
 
 if __name__ == "__main__":

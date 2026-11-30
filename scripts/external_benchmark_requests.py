@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_PATH = REPO_ROOT / ".github" / "benchmark-watch.json"
 REQUEST_MARKER = "scfuzzbench-benchmark-request:v1"
 PROVENANCE_MARKER = "scfuzzbench-external-request:v1"
+BOT_MARKER = "<!-- scfuzzbench-benchmark-request-bot -->"
 
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
@@ -555,6 +556,26 @@ def existing_request_markers(fetch: Any, repository: str) -> dict[str, dict[str,
     raise CommandError("request issue list exceeded 100 pages")
 
 
+def has_bot_validation_response(fetch: Any, repository: str, number: int) -> bool:
+    """Distinguish an interrupted dispatch from a validated pending request."""
+    for page in range(1, 101):
+        comments = fetch(
+            f"/repos/{repository}/issues/{number}/comments?per_page=100&page={page}"
+        )
+        if not isinstance(comments, list):
+            raise CommandError("GitHub returned an invalid request comment list")
+        if any(
+            isinstance(comment, dict)
+            and (comment.get("user") or {}).get("login") == "github-actions[bot]"
+            and BOT_MARKER in str(comment.get("body") or "")
+            for comment in comments
+        ):
+            return True
+        if len(comments) < 100:
+            return False
+    raise CommandError("request comment list exceeded 100 pages")
+
+
 def file_proposals(
     fetch: Any, repository: str, proposals: Iterable[dict[str, Any]]
 ) -> list[dict[str, Any]]:
@@ -589,6 +610,9 @@ def file_proposals(
                 issue.get("state") == "open"
                 and "benchmark/01-pending" in labels
                 and isinstance(issue.get("number"), int)
+                and not has_bot_validation_response(
+                    fetch, repository, issue["number"]
+                )
             ):
                 dispatch_validation(issue["number"])
             results.append({"comment_id": proposal["comment_id"], "skipped": "already filed"})

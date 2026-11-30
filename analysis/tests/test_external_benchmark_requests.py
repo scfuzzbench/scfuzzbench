@@ -627,6 +627,8 @@ class FilingTests(unittest.TestCase):
                     "labels": ["benchmark/01-pending"],
                     "user": {"login": "github-actions[bot]"},
                 }]
+            if "/issues/400/comments?" in path:
+                return [{"body": watcher.BOT_MARKER, "user": {"login": "drive-by"}}]
             if path.endswith("/actions/workflows/benchmark-request.yml/dispatches"):
                 dispatches.append(payload)
                 return {}
@@ -640,6 +642,38 @@ class FilingTests(unittest.TestCase):
         }])
         self.assertEqual(result[0]["skipped"], "already filed")
         self.assertEqual(dispatches[0]["inputs"]["issue_number"], "400")
+
+    def test_pending_request_with_bot_response_is_not_redispatched(self):
+        body = ProvenanceTests().body()
+        dispatches = []
+
+        def fetch(path, *, method="GET", payload=None):
+            if "?state=all" in path:
+                return [{
+                    "number": 400,
+                    "body": body,
+                    "state": "open",
+                    "labels": ["benchmark/01-pending"],
+                    "user": {"login": "github-actions[bot]"},
+                }]
+            if "/issues/400/comments?" in path:
+                return [
+                    {"body": watcher.BOT_MARKER, "user": {"login": "drive-by"}},
+                    {"body": watcher.BOT_MARKER + "\nNeeds changes", "user": {"login": "github-actions[bot]"}},
+                ]
+            if path.endswith("/actions/workflows/benchmark-request.yml/dispatches"):
+                dispatches.append(payload)
+                return {}
+            raise AssertionError(path)
+
+        result = watcher.file_proposals(fetch, "scfuzzbench/scfuzzbench", [{
+            "repo": "crytic/echidna",
+            "pull_request": 1614,
+            "comment_id": 987654321,
+            "issue_body": body,
+        }])
+        self.assertEqual(result[0]["skipped"], "already filed")
+        self.assertEqual(dispatches, [])
 
 
 class ScanningTests(unittest.TestCase):

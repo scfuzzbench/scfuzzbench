@@ -199,7 +199,10 @@ jobs:
             async function upsertBotComment(markdown) {
               const body = `${BOT_MARKER}\n${markdown}`.trim() + "\n";
               const comments = await listIssueComments();
-              const existing = comments.find((c) => (c.body || "").includes(BOT_MARKER));
+              const existing = comments.find(
+                (c) => (c.user || {}).login === "github-actions[bot]" &&
+                  (c.body || "").includes(BOT_MARKER)
+              );
               if (existing) {
                 await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
               } else {
@@ -1347,7 +1350,10 @@ jobs:
             async function upsertBotComment(markdown) {
               const body = `${BOT_MARKER}\n${markdown}`.trim() + "\n";
               const comments = await listIssueComments();
-              const existing = comments.find((c) => (c.body || "").includes(BOT_MARKER));
+              const existing = comments.find(
+                (c) => (c.user || {}).login === "github-actions[bot]" &&
+                  (c.body || "").includes(BOT_MARKER)
+              );
               if (existing) {
                 await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
               } else {
