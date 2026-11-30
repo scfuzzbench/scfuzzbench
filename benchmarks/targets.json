@@ -53,7 +53,7 @@
       "id": "origin-dollar",
       "label": "Origin Dollar (OUSD)",
       "repo": "https://github.com/scfuzzbench/origin-dollar-scfuzzbench",
-      "commit": "299ec6b6bf5401b43efc3e9f7ee5cab3e76167c4",
+      "commit": "2fa707ef0a0e2080ed092ca70dc5fc4e59170c7a",
       "properties_path": "test/recon/Properties.sol",
       "rationale": "Represents a rebasing yield-bearing stablecoin, including supply, credit, transfer, and rounding behavior.",
       "related_work_refs": [
@@ -69,7 +69,7 @@
       "id": "drips",
       "label": "Drips",
       "repo": "https://github.com/scfuzzbench/drips-fuzzing-scfuzzbench",
-      "commit": "c50d160ead6bf82b1d1071e853dc74da0b23f595",
+      "commit": "0ae8bd881e3c4f4a254f3cf92091e9997c5e88be",
       "properties_path": "test/recon/Properties.sol",
       "rationale": "Represents streaming and split payments with time-dependent squeeze, receive, and withdrawal accounting.",
       "related_work_refs": [
