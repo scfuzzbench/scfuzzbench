@@ -45,6 +45,7 @@ Optional – echidna / recon-fuzzer:
       --echidna-target  PATH    Solidity target file    (e.g. test/recon/CryticTester.sol)
       --echidna-contract NAME   Target contract name    (e.g. CryticTester)
       --echidna-extra-args ARGS Extra args for echidna
+      --echidna-disable-coverage Disable coverage guidance (Echidna only; requires PyYAML)
       --echidna-ci-repo URL     GitHub repo for CI artifact mode
       --echidna-ci-run-id ID    Successful Actions run ID
       --echidna-ci-artifact NAME Exact Linux artifact name
@@ -154,6 +155,7 @@ while [[ $# -gt 0 ]]; do
     --echidna-target)       ECHIDNA_TARGET_ARG="$2"; shift 2 ;;
     --echidna-contract)     ECHIDNA_CONTRACT_ARG="$2"; shift 2 ;;
     --echidna-extra-args)   ECHIDNA_EXTRA_ARGS_ARG="$2"; shift 2 ;;
+    --echidna-disable-coverage) export SCFUZZBENCH_ECHIDNA_DISABLE_COVERAGE=true; shift ;;
     --echidna-ci-repo)      ECHIDNA_CI_REPO_ARG="$2"; shift 2 ;;
     --echidna-ci-run-id)    ECHIDNA_CI_RUN_ID_ARG="$2"; shift 2 ;;
     --echidna-ci-artifact)  ECHIDNA_CI_ARTIFACT_NAME_ARG="$2"; shift 2 ;;

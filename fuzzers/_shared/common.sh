@@ -2028,6 +2028,7 @@ install_base_packages() {
     libssl-dev \
     python3 \
     python3-boto3 \
+    python3-yaml \
     python3-pip \
     python3-venv
 

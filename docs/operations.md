@@ -12,6 +12,7 @@ Set inputs via `-var`/`tfvars` (`TF_VAR_*` also works):
 - `fuzzers` (allowlist; empty means all available)
 - `fuzzer_variants` (run one fuzzer twice at different revisions; see below)
 - fuzzer versions (`foundry_git_repo`/`foundry_git_ref`, `echidna_version`, `medusa_version`, `recon_version`)
+- `echidna_disable_coverage` (boolean, default `false`; force coverage guidance off for all Echidna instances)
 - opt-in tool builds (`echidna_ci_*`, `medusa_git_*`, `medusa_go_*`; see below)
 - `git_token_ssm_parameter_name` (for private repos)
 - `properties_path` (optional repo-relative properties contract path)
@@ -21,6 +22,34 @@ Set inputs via `-var`/`tfvars` (`TF_VAR_*` also works):
 Per-fuzzer environment variables are documented in `fuzzers/README.md`.
 The combined UTF-8 byte length of caller-supplied `fuzzer_env` keys and values
 is limited to 4096 bytes so EC2 bootstrap data stays within the API limit.
+
+## Disable Echidna Coverage Guidance
+
+Select **Disable coverage guidance for all Echidna instances** on the request
+form, or set `"echidna_disable_coverage": true` in a benchmark request. The
+same boolean is available in the Benchmark Run workflow and Terraform:
+
+```bash
+export TF_VAR_echidna_disable_coverage=true
+```
+
+This forces Echidna's [`coverage: false`](https://secure-contracts.com/program-analysis/echidna/configuration.html#coverage)
+on every Echidna replica, including release and CI variants. The runner copies
+each instance's selected YAML configuration and changes only `coverage`.
+Coverage collection and guidance are disabled together; do not expect coverage
+corpora or coverage reports in this mode. Other fuzzers are unaffected.
+
+The default `false` preserves each target's configuration. The choice is recorded
+as `echidna_disable_coverage` in the public run manifest and benchmark identity,
+so runs with the option enabled have a distinct benchmark UUID. It does not
+change the Terraform backend or state layout. Variants cannot override this
+run-wide setting through their environment. Select a variant's config using
+`ECHIDNA_CONFIG`; `--config` in `ECHIDNA_EXTRA_ARGS` is rejected when disabling
+guidance. No additional repository secret is needed.
+
+For local runs, use `scripts/local-run.sh --echidna-disable-coverage ...` with
+PyYAML installed in the runner's Python environment, or export
+`SCFUZZBENCH_ECHIDNA_DISABLE_COVERAGE=true`.
 
 ## Compare Two Revisions Of One Fuzzer
 

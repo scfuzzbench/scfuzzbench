@@ -804,6 +804,9 @@ def validate_benchmark_inputs(values: dict[str, str]) -> dict[str, Any]:
     benchmark_type = value("BENCHMARK_TYPE")
     if benchmark_type not in {"property", "optimization"}:
         raise ValueError("benchmark_type must be property or optimization")
+    echidna_disable_coverage = value("ECHIDNA_DISABLE_COVERAGE") or "false"
+    if echidna_disable_coverage not in {"true", "false"}:
+        raise ValueError("echidna_disable_coverage must be true or false")
     if not re.fullmatch(r"[a-z0-9]+\.[a-z0-9]+", value("INSTANCE_TYPE")):
         raise ValueError("instance_type must look like c6a.4xlarge")
 
@@ -1051,6 +1054,7 @@ def validate_benchmark_inputs(values: dict[str, str]) -> dict[str, Any]:
         "fuzzers": fuzzers,
         "fuzzer_env": fuzzer_env,
         "preliminary_interval_seconds": int(preliminary_seconds),
+        "echidna_disable_coverage": echidna_disable_coverage == "true",
         "timeout_hours": timeout_hours,
     }
 

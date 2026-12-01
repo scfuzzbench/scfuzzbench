@@ -122,6 +122,13 @@ variable "foundry_git_ref" {
   default     = "70bce7cc0df617f9630c6b113a29c6bb9eaa64e6"
 }
 
+variable "echidna_disable_coverage" {
+  type        = bool
+  description = "Force coverage-guided fuzzing off for every Echidna instance, including variants. False preserves target configuration."
+  default     = false
+  nullable    = false
+}
+
 variable "echidna_version" {
   type        = string
   description = "Echidna release version. Cloud dispatch resolves the latest crytic/echidna release at dispatch time (scripts/resolve_tool_versions.py) and pins it into the run manifest; this default is only the local/manual fallback and tracks the latest release known at commit time."

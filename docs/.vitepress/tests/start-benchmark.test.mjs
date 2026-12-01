@@ -73,9 +73,24 @@ function assertRequestDisabled(result) {
 
 test("release-only requests omit CI authentication", async () => {
   const result = await renderRequest();
+  assert.equal(result.payload.echidna_disable_coverage, false);
   assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_ssm_parameter_name"), false);
   assert.equal(Object.hasOwn(result.payload, "echidna_ci_token_kms_key_arn"), false);
   assert.equal(result.payload.git_token_ssm_parameter_name, "/scfuzzbench/recon/github_token");
+  assertRequestEnabled(result);
+});
+
+test("coverage guidance can be disabled for the whole CI/release comparison", async () => {
+  const result = await renderRequest((state) => {
+    selectCiBuild(state);
+    state.fuzzerVariantsJson.value = JSON.stringify([
+      { key: "echidna-release-2-4-0", base: "echidna", version: "2.4.0" },
+    ]);
+    state.echidnaDisableCoverage.value = true;
+  });
+  assert.equal(result.payload.echidna_disable_coverage, true);
+  assert.ok(result.payload.fuzzers.includes("echidna"));
+  assert.ok(result.payload.fuzzers.includes("echidna-release-2-4-0"));
   assertRequestEnabled(result);
 });
 

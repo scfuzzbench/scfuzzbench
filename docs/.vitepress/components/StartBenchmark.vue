@@ -38,6 +38,7 @@ const instanceType = ref("c6a.4xlarge");
 const instancesPerFuzzer = ref(4);
 const timeoutHours = ref(1);
 const preliminaryIntervalMinutes = ref(60);
+const echidnaDisableCoverage = ref(false);
 
 // Dynamically discover fuzzers from committed run scripts.
 // In CI tarball checkouts, this naturally reflects the tracked repo content.
@@ -421,6 +422,7 @@ const requestJson = computed(() => {
     foundry_git_ref: foundryGitRef.value.trim(),
 
     echidna_version: echidnaVersion.value.trim(),
+    echidna_disable_coverage: echidnaDisableCoverage.value,
     echidna_ci_repo: echidnaCiRepo.value.trim(),
     echidna_ci_run_id: echidnaCiRunId.value.trim(),
     echidna_ci_artifact_name: echidnaCiArtifactName.value.trim(),
@@ -612,6 +614,17 @@ const showAdvanced = ref(false);
           </p>
         </label>
       </div>
+
+      <label class="sb-start__fuzzer-option">
+        <input v-model="echidnaDisableCoverage" class="sb-start__fuzzer-checkbox" type="checkbox" />
+        <span>
+          Disable coverage guidance for all Echidna instances
+          <small class="sb-start__build-note">
+            Applies to every selected Echidna build. Disables coverage collection and guidance;
+            leaving this unchecked preserves each target's configuration.
+          </small>
+        </span>
+      </label>
 
       <div class="sb-start__actions">
         <a
