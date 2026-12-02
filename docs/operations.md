@@ -36,8 +36,9 @@ export TF_VAR_echidna_disable_coverage=true
 This forces Echidna's [`coverage: false`](https://secure-contracts.com/program-analysis/echidna/configuration.html#coverage)
 on every Echidna replica, including release and CI variants. The runner copies
 each instance's selected YAML configuration and changes only `coverage`.
-Coverage collection and guidance are disabled together; do not expect coverage
-corpora or coverage reports in this mode. Other fuzzers are unaffected.
+Coverage collection and guidance are disabled together. Echidna may still write
+empty coverage report files because the runner supplies `--corpus-dir`; these
+files do not contain coverage data. Other fuzzers are unaffected.
 
 The default `false` preserves each target's configuration. The choice is recorded
 as `echidna_disable_coverage` in the public run manifest and benchmark identity,

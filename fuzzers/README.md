@@ -64,7 +64,7 @@ Environment variables:
   `ECHIDNA_CI_TOKEN` (local only; never pass it as a Terraform variable)
 - `ECHIDNA_CONFIG` or `ECHIDNA_TARGET` (required; add `ECHIDNA_CONTRACT` if needed)
 - `ECHIDNA_WORKERS`, `ECHIDNA_TEST_MODE`, `ECHIDNA_EXTRA_ARGS`
-- `SCFUZZBENCH_ECHIDNA_DISABLE_COVERAGE=true` forces `coverage: false` in a private copy of the selected YAML configuration. The default (`false`) preserves the target's setting. This requires PyYAML (installed on cloud runners; install it in your local Python environment when running locally). Use `ECHIDNA_CONFIG` to select a configuration; `--config` in `ECHIDNA_EXTRA_ARGS` is rejected while this option is enabled. Coverage collection and guidance are disabled together; coverage corpora and reports should not be expected in this mode.
+- `SCFUZZBENCH_ECHIDNA_DISABLE_COVERAGE=true` forces `coverage: false` in a private copy of the selected YAML configuration. The default (`false`) preserves the target's setting. This requires PyYAML (installed on cloud runners; install it in your local Python environment when running locally). Use `ECHIDNA_CONFIG` to select a configuration; `--config` in `ECHIDNA_EXTRA_ARGS` is rejected while this option is enabled. Coverage collection and guidance are disabled together; Echidna may still write empty coverage report files when `--corpus-dir` is set.
 - `ECHIDNA_CORPUS_DIR` (optional repo-relative path beneath the cloned target)
 - `ECHIDNA_RTS_ARGS` (optional; defaults to `-A1g`; set to empty to disable RTS args)
 
