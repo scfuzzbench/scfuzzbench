@@ -202,6 +202,7 @@ locals {
         foundry_git_repo_b64             = base64encode("https://github.com/foundry-rs/foundry")
         foundry_git_ref_b64              = base64encode(local.commit)
         echidna_version_b64              = base64encode(mode.echidna_version)
+        echidna_disable_coverage_b64     = base64encode("true")
         echidna_ci_repo_b64              = base64encode(mode.echidna_ci_repo)
         echidna_ci_run_id_b64            = base64encode(mode.echidna_ci_run_id)
         echidna_ci_artifact_name_b64     = base64encode(mode.echidna_ci_artifact_name)

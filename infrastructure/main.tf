@@ -120,6 +120,7 @@ locals {
     foundry_git_ref              = var.foundry_git_ref
     foundry_source_patch         = local.foundry_source_patch
     echidna_version              = local.echidna_ci_enabled ? "" : var.echidna_version
+    echidna_disable_coverage     = var.echidna_disable_coverage
     echidna_ci_repo              = var.echidna_ci_repo
     echidna_ci_run_id            = var.echidna_ci_run_id
     echidna_ci_artifact          = var.echidna_ci_artifact_name
@@ -424,6 +425,7 @@ locals {
         foundry_git_repo_b64             = base64encode(var.foundry_git_repo)
         foundry_git_ref_b64              = base64encode(var.foundry_git_ref)
         echidna_version_b64              = base64encode(local.instance_tool_version[instance_key]["echidna"])
+        echidna_disable_coverage_b64     = base64encode(tostring(var.echidna_disable_coverage))
         echidna_ci_repo_b64 = base64encode(
           local.instance_echidna_ci[instance_key].run_id != "" ? var.echidna_ci_repo : ""
         )

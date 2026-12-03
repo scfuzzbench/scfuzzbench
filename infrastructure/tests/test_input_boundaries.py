@@ -294,6 +294,7 @@ class TerraformInputBoundaryTests(unittest.TestCase):
                 "echidna_ci_run_id",
                 "echidna_ci_sha256",
                 "echidna_version",
+                "echidna_disable_coverage",
                 "foundry_git_ref",
                 "foundry_git_repo",
                 "foundry_source_patch",
@@ -743,6 +744,23 @@ locals {
                         check=False,
                     )
                     self.assertEqual(0, syntax.returncode, syntax.stderr)
+                    # The run-wide value is decoded after caller/variant env
+                    # so every Echidna mode gets the authoritative setting.
+                    self.assertIn(
+                        "decode_b64_env SCFUZZBENCH_ECHIDNA_DISABLE_COVERAGE 'dHJ1ZQ=='",
+                        rendered_by_mode[mode],
+                    )
+
+            production = (INFRASTRUCTURE / "main.tf").read_text()
+            self.assertEqual(
+                "base64encode(tostring(var.echidna_disable_coverage))",
+                extract_hcl_assignment(production, "echidna_disable_coverage_b64"),
+            )
+            template = (INFRASTRUCTURE / "user_data.sh.tftpl").read_text()
+            self.assertGreater(
+                template.index("decode_b64_env SCFUZZBENCH_ECHIDNA_DISABLE_COVERAGE"),
+                template.index("%{ endfor ~}"),
+            )
 
             variant = rendered_by_mode["echidna-variant"]
             self.assertIn(

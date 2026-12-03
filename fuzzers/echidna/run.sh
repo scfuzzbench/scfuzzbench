@@ -4,6 +4,12 @@ set -euo pipefail
 source "${SCFUZZBENCH_COMMON_SH:-/opt/scfuzzbench/common.sh}"
 
 register_shutdown_trap
+disable_coverage="${SCFUZZBENCH_ECHIDNA_DISABLE_COVERAGE:-false}"
+if [[ "${disable_coverage}" != "true" && "${disable_coverage}" != "false" ]]; then
+  log "SCFUZZBENCH_ECHIDNA_DISABLE_COVERAGE must be true or false"
+  exit 1
+fi
+
 if [[ -z "${HOME:-}" ]]; then
   export HOME=/root
 fi
@@ -74,7 +80,7 @@ if [[ -n "${ECHIDNA_TARGET:-}" && "${ECHIDNA_TARGET}" != /* && ! -f "${repo_dir}
 fi
 
 cmd=(echidna)
-if [[ -n "${ECHIDNA_CONFIG:-}" ]]; then
+if [[ -n "${ECHIDNA_CONFIG:-}" && "${disable_coverage}" != "true" ]]; then
   cmd+=(--config "${ECHIDNA_CONFIG}")
 fi
 if [[ -n "${ECHIDNA_CONTRACT:-}" ]]; then
@@ -117,6 +123,10 @@ PY
 
   for ((arg_index = 0; arg_index < ${#extra_args[@]}; arg_index++)); do
     arg="${extra_args[arg_index]}"
+    if [[ "${disable_coverage}" == "true" && ( "${arg}" == "--config" || "${arg}" == --config=* ) ]]; then
+      log "Use ECHIDNA_CONFIG instead of --config in ECHIDNA_EXTRA_ARGS when coverage guidance is disabled."
+      exit 1
+    fi
     if [[ "${arg}" == "--" ]]; then
       log "ECHIDNA_EXTRA_ARGS may not contain the -- option terminator."
       exit 1
@@ -157,6 +167,36 @@ PY
     fi
   done
   cmd+=("${extra_args[@]}")
+fi
+
+if [[ "${disable_coverage}" == "true" ]]; then
+  # Echidna has no CLI coverage switch. Preserve the target's YAML options in
+  # a private framework-owned copy, including when a variant selects a config.
+  source_config="${ECHIDNA_CONFIG:-}"
+  if [[ -n "${source_config}" && "${source_config}" != /* ]]; then
+    source_config="${repo_dir}/${source_config}"
+  fi
+  effective_config="${SCFUZZBENCH_ROOT}/echidna-no-coverage.yaml"
+  python3 - "${source_config}" <<'PY' |
+import sys
+from pathlib import Path
+
+import yaml
+
+config = yaml.safe_load(Path(sys.argv[1]).read_text()) if sys.argv[1] else None
+if config is None:
+    config = {}
+if not isinstance(config, dict):
+    raise SystemExit("Echidna configuration must be a YAML mapping")
+config["coverage"] = False
+sys.stdout.write(yaml.safe_dump(config, sort_keys=False))
+PY
+    write_strict_descendant_file \
+      "${effective_config}" "${SCFUZZBENCH_ROOT}" \
+      "${SCFUZZBENCH_FRAMEWORK_ROOT_ANCHOR}" \
+      "${SCFUZZBENCH_FRAMEWORK_ROOT_IDENTITY}" 1
+  cmd+=(--config "${effective_config}")
+  log "Echidna coverage guidance disabled (coverage: false)"
 fi
 
 # A CLI value overrides shrinkLimit from the target config. Keep shrinking from

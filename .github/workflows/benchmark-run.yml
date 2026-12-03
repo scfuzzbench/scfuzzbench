@@ -52,6 +52,11 @@ on:
         description: "Optional Foundry git ref override (branch/tag/commit; defaults to the pinned upstream commit via Terraform)."
         required: false
         default: ""
+      echidna_disable_coverage:
+        description: "Disable coverage guidance for all Echidna instances, including variants."
+        required: false
+        type: boolean
+        default: false
       echidna_version:
         description: "Override Echidna version (optional)."
         required: false
@@ -148,6 +153,11 @@ on:
         required: false
         type: string
         default: ""
+      echidna_disable_coverage:
+        description: "Disable coverage guidance for all Echidna instances, including variants."
+        required: false
+        type: boolean
+        default: false
       echidna_version:
         description: "Override Echidna version (optional)."
         required: false
@@ -378,6 +388,7 @@ jobs:
           INSTANCES_PER_FUZZER: ${{ inputs.instances_per_fuzzer }}
           TIMEOUT_HOURS: ${{ inputs.timeout_hours }}
           PRELIMINARY_INTERVAL_MINUTES: ${{ inputs.preliminary_interval_minutes }}
+          ECHIDNA_DISABLE_COVERAGE: ${{ inputs.echidna_disable_coverage }}
           FUZZERS_JSON: ${{ inputs.fuzzers_json }}
           FUZZER_VARIANTS_JSON: ${{ inputs.fuzzer_variants_json }}
           FOUNDRY_GIT_REPO: ${{ inputs.foundry_git_repo }}
@@ -534,6 +545,7 @@ jobs:
           MEDUSA_GO_VERSION: ${{ needs.prepare-run.outputs.medusa_go_version }}
           MEDUSA_GO_SHA256: ${{ needs.prepare-run.outputs.medusa_go_sha256 }}
           PRELIMINARY_INTERVAL_MINUTES: ${{ inputs.preliminary_interval_minutes }}
+          ECHIDNA_DISABLE_COVERAGE: ${{ inputs.echidna_disable_coverage }}
           PROPERTIES_PATH: ${{ inputs.properties_path }}
           RECON_VERSION: ${{ needs.prepare-run.outputs.recon_version }}
           RUN_ID: ${{ needs.prepare-run.outputs.run_id }}
@@ -575,6 +587,7 @@ jobs:
               "instances_per_fuzzer": int(os.environ["INSTANCES_PER_FUZZER"]),
               "timeout_hours": timeout_hours,
               "preliminary_interval_seconds": preliminary_interval_seconds,
+              "echidna_disable_coverage": os.environ["ECHIDNA_DISABLE_COVERAGE"] == "true",
               "fuzzers": fuzzers,
               "fuzzer_variants": fuzzer_variants,
               "shared_seed_corpus_source": os.environ["SHARED_SEED_CORPUS_SOURCE"],
@@ -601,6 +614,7 @@ jobs:
               "instances_per_fuzzer": int(os.environ["INSTANCES_PER_FUZZER"]),
               "timeout_hours": timeout_hours,
               "preliminary_interval_seconds": preliminary_interval_seconds,
+              "echidna_disable_coverage": os.environ["ECHIDNA_DISABLE_COVERAGE"] == "true",
               "fuzzers": fuzzers,
               # Destroy only needs the instance set, and variant env values are
               # treated like fuzzer_env: never persisted.
@@ -859,6 +873,7 @@ jobs:
           INSTANCES_PER_FUZZER: ${{ inputs.instances_per_fuzzer }}
           TIMEOUT_HOURS: ${{ inputs.timeout_hours }}
           PRELIMINARY_INTERVAL_MINUTES: ${{ inputs.preliminary_interval_minutes }}
+          ECHIDNA_DISABLE_COVERAGE: ${{ inputs.echidna_disable_coverage }}
           FUZZERS_JSON: ${{ inputs.fuzzers_json }}
           FUZZER_VARIANTS_JSON: ${{ inputs.fuzzer_variants_json }}
           FOUNDRY_GIT_REPO: ${{ inputs.foundry_git_repo }}
@@ -1147,6 +1162,7 @@ jobs:
           INSTANCES_PER_FUZZER: ${{ inputs.instances_per_fuzzer }}
           TIMEOUT_HOURS: ${{ inputs.timeout_hours }}
           PRELIMINARY_INTERVAL_MINUTES: ${{ inputs.preliminary_interval_minutes }}
+          ECHIDNA_DISABLE_COVERAGE: ${{ inputs.echidna_disable_coverage }}
           FUZZERS_JSON: ${{ inputs.fuzzers_json }}
           FUZZER_VARIANTS_JSON: ${{ inputs.fuzzer_variants_json }}
           FOUNDRY_GIT_REPO: ${{ inputs.foundry_git_repo }}
@@ -1192,6 +1208,7 @@ jobs:
             -var "instances_per_fuzzer=${INSTANCES_PER_FUZZER}"
             -var "timeout_hours=${TIMEOUT_HOURS}"
             -var "preliminary_interval_seconds=${preliminary_interval_seconds}"
+            -var "echidna_disable_coverage=${ECHIDNA_DISABLE_COVERAGE}"
             -var "fuzzers=${fuzzers}"
             -var "fuzzer_variants=${FUZZER_VARIANTS_JSON:-[]}"
             -var "run_id=${RUN_ID}"

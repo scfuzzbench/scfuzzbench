@@ -36,6 +36,7 @@ jobs:
       foundry_git_repo: ${{ steps.prepare.outputs.foundry_git_repo }}
       foundry_git_ref: ${{ steps.prepare.outputs.foundry_git_ref }}
       echidna_version: ${{ steps.prepare.outputs.echidna_version }}
+      echidna_disable_coverage: ${{ steps.prepare.outputs.echidna_disable_coverage }}
       echidna_ci_repo: ${{ steps.prepare.outputs.echidna_ci_repo }}
       echidna_ci_run_id: ${{ steps.prepare.outputs.echidna_ci_run_id }}
       echidna_ci_artifact_name: ${{ steps.prepare.outputs.echidna_ci_artifact_name }}
@@ -247,6 +248,13 @@ jobs:
               if (s.length > maxLen) return fail(`${key} too long (max ${maxLen} chars)`);
               if (s.includes("\n") || s.includes("\r")) return fail(`${key} must be a single line`);
               return ok(s);
+            }
+
+            function mustBoolean(payload, key, fallback = false) {
+              const raw = payload[key];
+              if (raw === undefined) return ok(fallback);
+              if (typeof raw !== "boolean") return fail(`${key} must be a boolean`);
+              return ok(raw);
             }
 
             function mustNumber(payload, key, { required = false, min = 0, max = 1e9, integer = false } = {}) {
@@ -886,6 +894,8 @@ jobs:
               if (!mref.ok) errors.push(mref.message);
             }
 
+            const echidna_disable_coverage = mustBoolean(payload, "echidna_disable_coverage");
+            if (!echidna_disable_coverage.ok) errors.push(echidna_disable_coverage.message);
             const echidna_version = mustString(payload, "echidna_version", { required: false, maxLen: 32 });
             if (!echidna_version.ok) errors.push(echidna_version.message);
 
@@ -1195,6 +1205,7 @@ jobs:
               core.setOutput("foundry_git_repo", foundry_git_repo.ok ? foundry_git_repo.value : "");
               core.setOutput("foundry_git_ref", foundry_git_ref.ok ? foundry_git_ref.value : "");
               core.setOutput("echidna_version", echidna_version.ok ? echidna_version.value : "");
+              core.setOutput("echidna_disable_coverage", String(echidna_disable_coverage.value));
               core.setOutput("echidna_ci_repo", echidna_ci_repo.ok ? echidna_ci_repo.value : "");
               core.setOutput("echidna_ci_run_id", echidna_ci_run_id.ok ? echidna_ci_run_id.value : "");
               core.setOutput("echidna_ci_artifact_name", echidna_ci_artifact_name.ok ? echidna_ci_artifact_name.value : "");
@@ -1231,6 +1242,7 @@ jobs:
       foundry_git_repo: ${{ needs.prepare.outputs.foundry_git_repo }}
       foundry_git_ref: ${{ needs.prepare.outputs.foundry_git_ref }}
       echidna_version: ${{ needs.prepare.outputs.echidna_version }}
+      echidna_disable_coverage: ${{ fromJSON(needs.prepare.outputs.echidna_disable_coverage) }}
       echidna_ci_repo: ${{ needs.prepare.outputs.echidna_ci_repo }}
       echidna_ci_run_id: ${{ needs.prepare.outputs.echidna_ci_run_id }}
       echidna_ci_artifact_name: ${{ needs.prepare.outputs.echidna_ci_artifact_name }}

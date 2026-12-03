@@ -1781,6 +1781,7 @@ def main() -> int:
         add_kv("foundry_git_ref", m.get("foundry_git_ref"))
         add_kv("foundry_source_patch", m.get("foundry_source_patch"))
         add_kv("echidna_version", m.get("echidna_version"))
+        add_kv("echidna_disable_coverage", m.get("echidna_disable_coverage"))
         add_kv("echidna_ci_repo", m.get("echidna_ci_repo"))
         add_kv("echidna_ci_run_id", m.get("echidna_ci_run_id"))
         add_kv("echidna_ci_artifact", m.get("echidna_ci_artifact"))
