@@ -118,8 +118,8 @@ variable "foundry_git_repo" {
 
 variable "foundry_git_ref" {
   type        = string
-  description = "Git ref (branch, tag, or commit) for the Foundry repo. Pinned to a master commit that includes invariant assertion-failure reporting (foundry-rs/foundry#14275), continuous invariant campaigns with handler-bug dedup (foundry-rs/foundry#14482), mid-transaction interrupt handling plus mid-run handler-assertion failure events (foundry-rs/foundry#15689, fixes #15684), automatic invariant worker defaulting for forge test (foundry-rs/foundry#15726), and handler-assertion detection that survives custom messages and later reverts (foundry-rs/foundry#18158); stable releases up to v1.7.1 predate #14482."
-  default     = "70bce7cc0df617f9630c6b113a29c6bb9eaa64e6"
+  description = "Git ref (branch, tag, or commit) for the Foundry repo. Pinned to a master commit that includes invariant assertion-failure reporting (foundry-rs/foundry#14275), continuous invariant campaigns with handler-bug dedup (foundry-rs/foundry#14482), mid-transaction interrupt handling plus mid-run handler-assertion failure events (foundry-rs/foundry#15689, fixes #15684), automatic invariant worker defaulting for forge test (foundry-rs/foundry#15726), handler-assertion detection that survives custom messages and later reverts (foundry-rs/foundry#18158), bytecode-hash edge coverage keying that fixes long-run corpus OOMs (foundry-rs/foundry#19007, fixes #18996), and multi-worker invariant throughput optimizations (foundry-rs/foundry#19146, #19147); stable releases up to v1.7.1 predate #14482."
+  default     = "2cebb37b3c9a1bde90989cc8baa86dec6ca22a1f"
 }
 
 variable "echidna_disable_coverage" {

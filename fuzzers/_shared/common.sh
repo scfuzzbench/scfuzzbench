@@ -2059,10 +2059,10 @@ install_foundry() {
     fi
     local foundry_build_profile="${FOUNDRY_BUILD_PROFILE:-dist}"
     # Must satisfy the pinned commit's workspace MSRV and LOCKED transitive
-    # dependencies (Cargo.toml says rust-version = "1.98"). A `--locked` build
+    # dependencies (Cargo.toml says rust-version = "1.100"). A `--locked` build
     # fails on an older toolchain. Bump this in lockstep with foundry_git_ref if a
     # future pin raises the floor again.
-    local foundry_rust_toolchain="${FOUNDRY_RUST_TOOLCHAIN:-1.98.0}"
+    local foundry_rust_toolchain="${FOUNDRY_RUST_TOOLCHAIN:-1.100.1}"
     if ! command -v rustup >/dev/null 2>&1; then
       log "Installing Rust toolchain manager"
       curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
@@ -2091,8 +2091,8 @@ install_foundry() {
     # Explicit source-ref experiments remain unpatched and are called out in the
     # benchmark manifest.
     local throughput_patch="${SCFUZZBENCH_FOUNDRY_SOURCE_PATCH:-}"
-    local throughput_patch_ref="70bce7cc0df617f9630c6b113a29c6bb9eaa64e6"
-    local throughput_patch_sha256="60667521b3061737548887659eedf7d083ecb36fdbacd3da6ac24df3a8af7e58"
+    local throughput_patch_ref="2cebb37b3c9a1bde90989cc8baa86dec6ca22a1f"
+    local throughput_patch_sha256="a3124a108e16aeed4b1af375114b6fe9168f4c20450507b416f19508044c3a18"
     if [[ "${commit_full}" == "${throughput_patch_ref}" ]]; then
       if [[ -z "${throughput_patch}" || ! -f "${throughput_patch}" ]]; then
         log "Missing Foundry throughput source patch for pinned commit ${throughput_patch_ref}."

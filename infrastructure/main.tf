@@ -24,7 +24,7 @@ locals {
   medusa_source_input_count = length(compact(local.medusa_source_inputs))
   medusa_source_enabled     = local.medusa_source_input_count > 0
 
-  foundry_throughput_patch_ref    = "70bce7cc0df617f9630c6b113a29c6bb9eaa64e6"
+  foundry_throughput_patch_ref    = "2cebb37b3c9a1bde90989cc8baa86dec6ca22a1f"
   foundry_throughput_patch_path   = "${path.module}/../fuzzers/foundry/throughput-progress.patch"
   foundry_throughput_patch_sha256 = filesha256(local.foundry_throughput_patch_path)
   foundry_source_patch = var.foundry_git_repo != "" && var.foundry_git_ref == local.foundry_throughput_patch_ref ? (

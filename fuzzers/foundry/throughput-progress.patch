@@ -1,8 +1,8 @@
 diff --git a/crates/evm/evm/src/executors/invariant/mod.rs b/crates/evm/evm/src/executors/invariant/mod.rs
-index 4186bd24a..b05872b19 100644
+index 76ea51d..c01387f 100644
 --- a/crates/evm/evm/src/executors/invariant/mod.rs
 +++ b/crates/evm/evm/src/executors/invariant/mod.rs
-@@ -1652,9 +1652,13 @@ fn run_invariant_worker(
+@@ -1716,9 +1716,13 @@ impl<'a, FEN: FoundryEvmNetwork> InvariantExecutor<'a, FEN> {
                          if worker_count > 1 { format!("[w{}] {msg}", plan.worker_id) } else { msg };
                      progress.set_message(msg);
                  }

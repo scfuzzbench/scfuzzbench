@@ -15,8 +15,9 @@ PREIMAGE = (
     / "fixtures"
     / "foundry-invariant-progress-before.rs"
 )
-EXPECTED_PATCH_SHA256 = "60667521b3061737548887659eedf7d083ecb36fdbacd3da6ac24df3a8af7e58"
-EXPECTED_FOUNDRY_REF = "70bce7cc0df617f9630c6b113a29c6bb9eaa64e6"
+EXPECTED_PATCH_SHA256 = "a3124a108e16aeed4b1af375114b6fe9168f4c20450507b416f19508044c3a18"
+EXPECTED_FOUNDRY_REF = "2cebb37b3c9a1bde90989cc8baa86dec6ca22a1f"
+EXPECTED_RUST_TOOLCHAIN = "1.100.1"
 
 
 class FoundrySourcePatchTests(unittest.TestCase):
@@ -32,8 +33,19 @@ class FoundrySourcePatchTests(unittest.TestCase):
         variables = (ROOT / "infrastructure" / "variables.tf").read_text(
             encoding="utf-8"
         )
+        main_tf = (ROOT / "infrastructure" / "main.tf").read_text(
+            encoding="utf-8"
+        )
         self.assertIn(f'throughput_patch_ref="{EXPECTED_FOUNDRY_REF}"', common)
         self.assertIn(f'default     = "{EXPECTED_FOUNDRY_REF}"', variables)
+        self.assertIn(
+            f'foundry_throughput_patch_ref    = "{EXPECTED_FOUNDRY_REF}"',
+            main_tf,
+        )
+        self.assertIn(
+            f'FOUNDRY_RUST_TOOLCHAIN:-{EXPECTED_RUST_TOOLCHAIN}',
+            common,
+        )
         self.assertIn(
             f'throughput_patch_sha256="{EXPECTED_PATCH_SHA256}"',
             common,
