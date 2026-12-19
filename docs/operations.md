@@ -401,6 +401,11 @@ Admission is intentionally conservative:
 - A short job-level concurrency group serializes only the capacity decision.
   Inside it, the workflow counts active S3 reservations and active
   `Project=scfuzzbench` EC2 instances, then writes one reservation object.
+- If the slot limit is full only because completed or orphaned reservations
+  await cleanup, admission does not reserve capacity immediately: it invokes
+  the non-forced `Benchmark Run Cleanup` workflow and retries admission once
+  afterward under the same admission concurrency lock. Active runs are never
+  force-cleaned, and if capacity is still full on retry the request fails.
 - The admission job releases its Actions lock immediately. It does not wait for
   provisioning or fuzzing.
 - Active legacy instances without `RunId` are each counted conservatively.

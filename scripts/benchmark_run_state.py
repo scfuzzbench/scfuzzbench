@@ -1428,6 +1428,120 @@ def cmd_normalize_excluded_fuzzers(args: argparse.Namespace) -> int:
     return 0
 
 
+def _write_github_outputs(path: str, values: dict[str, str]) -> None:
+    if not path:
+        return
+    with Path(path).open("a", encoding="utf-8") as output:
+        for key, value in values.items():
+            output.write(f"{key}={value}\n")
+
+
+def discover_cleanup_entries(
+    bucket: str,
+    *,
+    now_epoch: int,
+    requested_run_id: str = "",
+    force_run_id: str = "",
+    keys: Iterable[str] | None = None,
+    active_instances: Iterable[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    requested = validate_run_id(requested_run_id) if requested_run_id else ""
+    forced = validate_run_id(force_run_id) if force_run_id else ""
+    if forced and requested and forced != requested:
+        raise ValueError("forced cleanup run_id does not match requested run_id")
+    selected_run_id = forced or requested
+    selected_metadata: Any = None
+    if selected_run_id:
+        active_key = f"{ACTIVE_PREFIX}{selected_run_id}.json"
+        reservation_present, selected_metadata = (
+            _read_active_reservation_if_present(bucket, selected_run_id)
+        )
+        if not reservation_present:
+            return []
+        candidate_keys = [active_key]
+    elif keys is not None:
+        candidate_keys = list(keys)
+    else:
+        candidate_keys = list_s3_keys(bucket, ACTIVE_PREFIX)
+
+    instances = (
+        list(active_instances)
+        if active_instances is not None
+        else active_benchmark_instances()
+    )
+    instances_by_run: dict[str, list[dict[str, Any]]] = {}
+    for instance in instances:
+        run_id = tags_by_key(instance).get("RunId", "")
+        if run_id:
+            instances_by_run.setdefault(run_id, []).append(instance)
+
+    include: list[dict[str, Any]] = []
+    for key in candidate_keys:
+        run_id = reservation_run_id(key)
+        if run_id is None:
+            continue
+        try:
+            metadata = (
+                selected_metadata
+                if selected_run_id
+                else _s3_read_json(bucket, key)
+            )
+            if str(metadata.get("run_id", "")) != run_id:
+                raise ValueError("run metadata does not match reservation key identity")
+            validate_backend_key(run_id, str(metadata["terraform_backend_key"]))
+            if str(metadata.get("existing_bucket_name", "")) != bucket:
+                raise ValueError("run metadata does not match the shared artifact bucket")
+            provisioning_commit = validate_scfuzzbench_commit(
+                str(metadata.get("scfuzzbench_commit", ""))
+            )
+            status = str(metadata.get("status", ""))
+            if status not in ACTIVE_RUN_STATUSES:
+                raise ValueError(f"run metadata has invalid active status {status!r}")
+            benchmark_uuid = str(metadata.get("benchmark_uuid", ""))
+            if benchmark_uuid:
+                validate_benchmark_uuid(benchmark_uuid)
+            elif status != "provisioning-failed":
+                raise ValueError(
+                    "run metadata may omit benchmark_uuid only after provisioning failure"
+                )
+            if forced:
+                reason = "forced-orphan-cleanup"
+            else:
+                final_count = 0
+                if benchmark_uuid:
+                    final_count = sum(
+                        item.endswith(".zip")
+                        for item in list_s3_keys(
+                            bucket, f"logs/{run_id}/{benchmark_uuid}/"
+                        )
+                    )
+                reason = cleanup_eligibility(
+                    metadata,
+                    active_instance_count=len(instances_by_run.get(run_id, [])),
+                    final_archive_count=final_count,
+                    now_epoch=now_epoch,
+                    latest_heartbeat_epoch=latest_run_heartbeat_epoch(
+                        bucket, run_id
+                    ),
+                )
+            if reason:
+                include.append(
+                    {
+                        "run_id": run_id,
+                        "terraform_backend_key": metadata["terraform_backend_key"],
+                        "scfuzzbench_commit": provisioning_commit,
+                        "benchmark_uuid": benchmark_uuid,
+                        "status": status,
+                        "reason": reason,
+                    }
+                )
+        except Exception as exc:
+            if selected_run_id:
+                raise
+            print(f"Skipping malformed cleanup reservation {key}: {exc}", file=sys.stderr)
+    return include
+
+
 def cmd_admit(args: argparse.Namespace) -> int:
     reservation_path = Path(args.reservation_file)
     reservation = json.loads(reservation_path.read_text())
@@ -1438,6 +1552,65 @@ def cmd_admit(args: argparse.Namespace) -> int:
     instances = active_benchmark_instances()
     allowed, occupied = can_admit(run_id, limit, keys, instances)
     if not allowed:
+        if args.allow_cleanup_retry:
+            now_epoch = args.now_epoch or int(time.time())
+            eligible_entries = discover_cleanup_entries(
+                args.bucket,
+                now_epoch=now_epoch,
+                keys=keys,
+                active_instances=instances,
+            )
+            eligible_run_ids = {
+                entry["run_id"]
+                for entry in eligible_entries
+                if entry["run_id"] in occupied
+            }
+            if eligible_run_ids and len(occupied - eligible_run_ids) < limit:
+                sorted_eligible = sorted(eligible_run_ids)
+                reasons = {
+                    entry["run_id"]: entry["reason"]
+                    for entry in eligible_entries
+                    if entry["run_id"] in eligible_run_ids
+                }
+                _write_github_outputs(
+                    args.github_output,
+                    {
+                        "admitted": "false",
+                        "cleanup_needed": "true",
+                        "cleanup_run_ids": ",".join(sorted_eligible),
+                    },
+                )
+                print(
+                    "Benchmark admission deferred pending non-forced cleanup of "
+                    + ", ".join(
+                        f"{candidate} ({reasons[candidate]})"
+                        for candidate in sorted_eligible
+                    ),
+                    file=sys.stderr,
+                )
+                print(
+                    json.dumps(
+                        {
+                            "admitted": False,
+                            "cleanup_needed": True,
+                            "cleanup_reasons": reasons,
+                            "cleanup_run_ids": sorted_eligible,
+                            "max_concurrent_runs": limit,
+                            "occupied": sorted(occupied),
+                            "run_id": run_id,
+                        },
+                        sort_keys=True,
+                    )
+                )
+                return 0
+        _write_github_outputs(
+            args.github_output,
+            {
+                "admitted": "false",
+                "cleanup_needed": "false",
+                "cleanup_run_ids": "",
+            },
+        )
         print(
             "Benchmark admission denied: "
             f"{len(occupied)} capacity occupant(s) meet the configured limit {limit}: "
@@ -1453,10 +1626,19 @@ def cmd_admit(args: argparse.Namespace) -> int:
     metadata_key = f"{RUN_STATE_PREFIX}{run_id}/metadata.json"
     _s3_write_file(args.bucket, reservation_key, reservation_path)
     _s3_write_file(args.bucket, metadata_key, reservation_path)
+    _write_github_outputs(
+        args.github_output,
+        {
+            "admitted": "true",
+            "cleanup_needed": "false",
+            "cleanup_run_ids": "",
+        },
+    )
     print(
         json.dumps(
             {
                 "admitted": True,
+                "cleanup_needed": False,
                 "run_id": run_id,
                 "max_concurrent_runs": limit,
                 "occupied_before": sorted(occupied),
@@ -1573,100 +1755,12 @@ def cmd_mark_failed_if_reserved(args: argparse.Namespace) -> int:
 
 def cmd_discover_cleanup(args: argparse.Namespace) -> int:
     now_epoch = args.now_epoch or int(time.time())
-    requested_run_id = (
-        validate_run_id(args.requested_run_id) if args.requested_run_id else ""
+    include = discover_cleanup_entries(
+        args.bucket,
+        now_epoch=now_epoch,
+        requested_run_id=args.requested_run_id,
+        force_run_id=args.force_run_id,
     )
-    force_run_id = validate_run_id(args.force_run_id) if args.force_run_id else ""
-    if force_run_id and requested_run_id and force_run_id != requested_run_id:
-        raise ValueError("forced cleanup run_id does not match requested run_id")
-    selected_run_id = force_run_id or requested_run_id
-    selected_metadata: Any = None
-    if selected_run_id:
-        active_key = f"{ACTIVE_PREFIX}{selected_run_id}.json"
-        reservation_present, selected_metadata = (
-            _read_active_reservation_if_present(args.bucket, selected_run_id)
-        )
-        if not reservation_present:
-            print(
-                json.dumps(
-                    {"include": []}, separators=(",", ":"), sort_keys=True
-                )
-            )
-            return 0
-        keys = [active_key]
-    else:
-        keys = list_s3_keys(args.bucket, ACTIVE_PREFIX)
-    instances = active_benchmark_instances()
-    instances_by_run: dict[str, list[dict[str, Any]]] = {}
-    for instance in instances:
-        run_id = tags_by_key(instance).get("RunId", "")
-        if run_id:
-            instances_by_run.setdefault(run_id, []).append(instance)
-
-    include: list[dict[str, Any]] = []
-    for key in keys:
-        run_id = reservation_run_id(key)
-        if run_id is None:
-            continue
-        try:
-            metadata = (
-                selected_metadata
-                if selected_run_id
-                else _s3_read_json(args.bucket, key)
-            )
-            if str(metadata.get("run_id", "")) != run_id:
-                raise ValueError("run metadata does not match reservation key identity")
-            validate_backend_key(run_id, str(metadata["terraform_backend_key"]))
-            if str(metadata.get("existing_bucket_name", "")) != args.bucket:
-                raise ValueError("run metadata does not match the shared artifact bucket")
-            provisioning_commit = validate_scfuzzbench_commit(
-                str(metadata.get("scfuzzbench_commit", ""))
-            )
-            status = str(metadata.get("status", ""))
-            if status not in ACTIVE_RUN_STATUSES:
-                raise ValueError(f"run metadata has invalid active status {status!r}")
-            benchmark_uuid = str(metadata.get("benchmark_uuid", ""))
-            if benchmark_uuid:
-                validate_benchmark_uuid(benchmark_uuid)
-            elif status != "provisioning-failed":
-                raise ValueError(
-                    "run metadata may omit benchmark_uuid only after provisioning failure"
-                )
-            if force_run_id:
-                reason = "forced-orphan-cleanup"
-            else:
-                final_count = 0
-                if benchmark_uuid:
-                    final_count = sum(
-                        item.endswith(".zip")
-                        for item in list_s3_keys(
-                            args.bucket, f"logs/{run_id}/{benchmark_uuid}/"
-                        )
-                    )
-                reason = cleanup_eligibility(
-                    metadata,
-                    active_instance_count=len(instances_by_run.get(run_id, [])),
-                    final_archive_count=final_count,
-                    now_epoch=now_epoch,
-                    latest_heartbeat_epoch=latest_run_heartbeat_epoch(
-                        args.bucket, run_id
-                    ),
-                )
-            if reason:
-                include.append(
-                    {
-                        "run_id": run_id,
-                        "terraform_backend_key": metadata["terraform_backend_key"],
-                        "scfuzzbench_commit": provisioning_commit,
-                        "benchmark_uuid": benchmark_uuid,
-                        "status": status,
-                        "reason": reason,
-                    }
-                )
-        except Exception as exc:
-            if selected_run_id:
-                raise
-            print(f"Skipping malformed cleanup reservation {key}: {exc}", file=sys.stderr)
     print(json.dumps({"include": include}, separators=(",", ":"), sort_keys=True))
     return 0
 
@@ -1942,6 +2036,9 @@ def build_parser() -> argparse.ArgumentParser:
     admit.add_argument("--bucket", required=True)
     admit.add_argument("--max-concurrent-runs", default="1")
     admit.add_argument("--reservation-file", required=True)
+    admit.add_argument("--allow-cleanup-retry", action="store_true")
+    admit.add_argument("--now-epoch", type=int, default=0)
+    admit.add_argument("--github-output", default="")
     admit.set_defaults(func=cmd_admit)
 
     mark_running = subparsers.add_parser("mark-running")

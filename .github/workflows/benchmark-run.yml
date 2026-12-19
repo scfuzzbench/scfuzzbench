@@ -464,6 +464,10 @@ jobs:
     needs: [authorize-main, prepare-run]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
+    outputs:
+      admitted: ${{ steps.admit.outputs.admitted }}
+      cleanup_needed: ${{ steps.admit.outputs.cleanup_needed }}
+      cleanup_run_ids: ${{ steps.admit.outputs.cleanup_run_ids }}
     concurrency:
       group: scfuzzbench-run-admission
       cancel-in-progress: false
@@ -669,24 +673,142 @@ jobs:
             --only-show-errors --content-type application/json
 
       - name: Atomically reserve repository run capacity
+        id: admit
         env:
+          RUN_ID: ${{ needs.prepare-run.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          admit_json=$(python3 scripts/benchmark_run_state.py admit \
+            --bucket "${SCFUZZBENCH_BUCKET}" \
+            --max-concurrent-runs "${MAX_CONCURRENT_RUNS}" \
+            --reservation-file reservation.json \
+            --allow-cleanup-retry \
+            --github-output "${GITHUB_OUTPUT}")
+          printf '%s\n' "${admit_json}"
+          if [[ "$(jq -r '.cleanup_needed' <<<"${admit_json}")" == "true" ]]; then
+            cleanup_runs=$(jq -r '.cleanup_run_ids | join(", ")' <<<"${admit_json}")
+            {
+              echo "Run admission deferred pending non-forced cleanup of completed run(s)."
+              echo ""
+              echo "- Run ID: ${RUN_ID}"
+              echo "- Maximum concurrent runs: ${MAX_CONCURRENT_RUNS}"
+              echo "- Cleanup candidates: ${cleanup_runs}"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          else
+            {
+              echo "Run admission reserved."
+              echo ""
+              echo "- Run ID: ${RUN_ID}"
+              echo "- Maximum concurrent runs: ${MAX_CONCURRENT_RUNS}"
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Stage reservation for post-cleanup retry
+        if: ${{ steps.admit.outputs.cleanup_needed == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pending-reservation-${{ needs.prepare-run.outputs.run_id }}
+          path: reservation.json
+          retention-days: 1
+
+  cleanup-completed:
+    needs: [authorize-main, prepare-run, admission]
+    if: ${{ !cancelled() && !inputs.dry_run && needs.authorize-main.result == 'success' && needs.prepare-run.result == 'success' && needs.admission.result == 'success' && needs.admission.outputs.cleanup_needed == 'true' }}
+    uses: ./.github/workflows/benchmark-cleanup.yml
+    secrets:
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      SCFUZZBENCH_BUCKET: ${{ secrets.SCFUZZBENCH_BUCKET }}
+      TF_BACKEND_CONFIG: ${{ secrets.TF_BACKEND_CONFIG }}
+      AWS_REGION: ${{ secrets.AWS_REGION }}
+
+  admission-retry:
+    needs: [authorize-main, prepare-run, admission, cleanup-completed]
+    if: ${{ !cancelled() && !inputs.dry_run && needs.authorize-main.result == 'success' && needs.prepare-run.result == 'success' && needs.admission.result == 'success' && needs.admission.outputs.cleanup_needed == 'true' && needs.cleanup-completed.result == 'success' }}
+    runs-on: ubuntu-latest
+    outputs:
+      admitted: ${{ steps.admit_retry.outputs.admitted }}
+    concurrency:
+      group: scfuzzbench-run-admission
+      cancel-in-progress: false
+      queue: max
+    env:
+      AWS_REGION: ${{ secrets.AWS_REGION != '' && secrets.AWS_REGION || 'us-east-1' }}
+      MAX_CONCURRENT_RUNS: ${{ vars.SCFUZZBENCH_MAX_CONCURRENT_RUNS || '1' }}
+      SCFUZZBENCH_BUCKET: ${{ secrets.SCFUZZBENCH_BUCKET }}
+    steps:
+      - name: Checkout (tarball)
+        timeout-minutes: 5
+        env:
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          url="https://codeload.github.com/${REPO}/tar.gz/${SHA}"
+          curl -fsSL "${url}" -o repo.tar.gz
+          topdir="$(tar -tzf repo.tar.gz | sed -n '1p' | cut -d/ -f1)"
+          tar -xzf repo.tar.gz
+          shopt -s dotglob
+          mv "${topdir}"/* .
+          rm -rf "${topdir}" repo.tar.gz
+
+      - name: Configure AWS credentials (keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Download staged reservation
+        uses: actions/download-artifact@v4
+        with:
+          name: pending-reservation-${{ needs.prepare-run.outputs.run_id }}
+          path: .
+
+      - name: Validate staged reservation before retry
+        env:
+          CLEANUP_TFVARS_KEY: ${{ needs.prepare-run.outputs.cleanup_tfvars_key }}
+          EXPECTED_BACKEND_KEY: ${{ needs.prepare-run.outputs.terraform_backend_key }}
+          EXPECTED_COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ needs.prepare-run.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          aws s3 cp \
+            "s3://${SCFUZZBENCH_BUCKET}/${CLEANUP_TFVARS_KEY}" \
+            "${RUNNER_TEMP}/cleanup.auto.tfvars.json" \
+            --only-show-errors
+          python3 scripts/benchmark_run_state.py validate-recovery-inputs \
+            --tfvars-json "${RUNNER_TEMP}/cleanup.auto.tfvars.json" \
+            --metadata-json reservation.json \
+            --run-id "${RUN_ID}" \
+            --backend-key "${EXPECTED_BACKEND_KEY}" \
+            --bucket "${SCFUZZBENCH_BUCKET}" \
+            --expected-commit "${EXPECTED_COMMIT}" \
+            --expected-status reserved
+
+      - name: Retry repository run capacity reservation after cleanup
+        id: admit_retry
+        env:
+          CLEANUP_RUN_IDS: ${{ needs.admission.outputs.cleanup_run_ids }}
           RUN_ID: ${{ needs.prepare-run.outputs.run_id }}
         run: |
           set -euo pipefail
           python3 scripts/benchmark_run_state.py admit \
             --bucket "${SCFUZZBENCH_BUCKET}" \
             --max-concurrent-runs "${MAX_CONCURRENT_RUNS}" \
-            --reservation-file reservation.json
+            --reservation-file reservation.json \
+            --github-output "${GITHUB_OUTPUT}"
           {
-            echo "Run admission reserved."
+            echo "Run admission reserved after cleanup."
             echo ""
             echo "- Run ID: ${RUN_ID}"
             echo "- Maximum concurrent runs: ${MAX_CONCURRENT_RUNS}"
+            echo "- Cleaned up prior run(s): ${CLEANUP_RUN_IDS}"
           } >> "${GITHUB_STEP_SUMMARY}"
 
   benchmark-run:
-    needs: [authorize-main, prepare-run, admission]
-    if: ${{ !cancelled() && needs.authorize-main.result == 'success' && needs.prepare-run.result == 'success' && (inputs.dry_run || needs.admission.result == 'success') }}
+    needs: [authorize-main, prepare-run, admission, cleanup-completed, admission-retry]
+    if: ${{ !cancelled() && needs.authorize-main.result == 'success' && needs.prepare-run.result == 'success' && (inputs.dry_run || (needs.admission.result == 'success' && (needs.admission.outputs.admitted == 'true' || (needs.cleanup-completed.result == 'success' && needs.admission-retry.result == 'success' && needs.admission-retry.outputs.admitted == 'true')))) }}
     runs-on: ubuntu-latest
     concurrency:
       group: scfuzzbench-run-${{ needs.prepare-run.outputs.run_id }}
@@ -1356,8 +1478,8 @@ jobs:
           fi
 
   finalize-failed-run:
-    needs: [authorize-main, prepare-run, admission, benchmark-run]
-    if: ${{ always() && !inputs.dry_run && needs.authorize-main.result == 'success' && needs.prepare-run.result == 'success' && (needs.admission.result != 'success' || needs.benchmark-run.result != 'success') }}
+    needs: [authorize-main, prepare-run, admission, cleanup-completed, admission-retry, benchmark-run]
+    if: ${{ always() && !inputs.dry_run && needs.authorize-main.result == 'success' && needs.prepare-run.result == 'success' && (needs.admission.result != 'success' || (needs.admission.outputs.cleanup_needed == 'true' && (needs.cleanup-completed.result != 'success' || needs.admission-retry.result != 'success')) || needs.benchmark-run.result != 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     concurrency:

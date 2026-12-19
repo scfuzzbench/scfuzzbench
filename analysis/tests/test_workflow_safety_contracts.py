@@ -84,6 +84,7 @@ class WorkflowSafetyContractTests(unittest.TestCase):
     def test_queue_max_is_narrow_and_all_mutation_groups_are_lossless(self):
         expected = {
             ("benchmark-run.yml", "admission"),
+            ("benchmark-run.yml", "admission-retry"),
             ("benchmark-run.yml", "benchmark-run"),
             ("benchmark-run.yml", "finalize-failed-run"),
             ("benchmark-cleanup.yml", "cleanup"),
@@ -115,6 +116,8 @@ class WorkflowSafetyContractTests(unittest.TestCase):
             "benchmark-run.yml": {
                 "prepare-run",
                 "admission",
+                "cleanup-completed",
+                "admission-retry",
                 "benchmark-run",
                 "finalize-failed-run",
             },
@@ -439,6 +442,47 @@ exit "${{status}}"
             cleanup.index("Recheck exact reservation after acquiring run lock"),
             cleanup.index("Verify run identity and fetch trusted recovery inputs"),
         )
+
+    def test_admission_triggers_non_forced_cleanup_and_retries_once(self):
+        cleanup_contents = workflow("benchmark-cleanup.yml")
+        trigger_block = cleanup_contents.split("\npermissions:\n", 1)[0]
+        self.assertIn("\n  workflow_call:\n", trigger_block)
+        workflow_call_block = trigger_block.split("\n  workflow_call:\n", 1)[1].split(
+            "\n  schedule:\n", 1
+        )[0]
+        self.assertNotIn("force_orphan_cleanup", workflow_call_block)
+        self.assertNotIn("run_id", workflow_call_block)
+        self.assertNotIn("inputs:", workflow_call_block)
+
+        run_contents = workflow("benchmark-run.yml")
+        blocks = job_blocks(run_contents)
+        admission = blocks["admission"]
+        cleanup_completed = blocks["cleanup-completed"]
+        admission_retry = blocks["admission-retry"]
+        benchmark = blocks["benchmark-run"]
+        finalizer = blocks["finalize-failed-run"]
+
+        self.assertIn("--allow-cleanup-retry", admission)
+        self.assertIn("steps.admit.outputs.cleanup_needed == 'true'", admission)
+        self.assertIn("uses: ./.github/workflows/benchmark-cleanup.yml", cleanup_completed)
+        self.assertIn("needs.admission.outputs.cleanup_needed == 'true'", cleanup_completed)
+        self.assertNotIn("force_orphan_cleanup", cleanup_completed)
+
+        self.assertIn("group: scfuzzbench-run-admission", admission_retry)
+        self.assertIn("queue: max", admission_retry)
+        self.assertIn("validate-recovery-inputs", admission_retry)
+        self.assertIn("--expected-status reserved", admission_retry)
+        self.assertNotIn("--allow-cleanup-retry", admission_retry)
+        self.assertLess(
+            admission_retry.index("Validate staged reservation before retry"),
+            admission_retry.index("Retry repository run capacity reservation after cleanup"),
+        )
+
+        self.assertIn("needs.cleanup-completed.result == 'success'", benchmark)
+        self.assertIn("needs.admission-retry.result == 'success'", benchmark)
+        self.assertIn("needs.admission-retry.outputs.admitted == 'true'", benchmark)
+        self.assertIn("needs.cleanup-completed.result != 'success'", finalizer)
+        self.assertIn("needs.admission-retry.result != 'success'", finalizer)
 
     def test_recovery_uses_current_validators_and_exact_provisioning_source(self):
         for filename in ("benchmark-cleanup.yml", "terraform-cd.yml"):

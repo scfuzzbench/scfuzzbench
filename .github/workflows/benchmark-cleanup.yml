@@ -12,6 +12,18 @@ on:
         required: false
         type: boolean
         default: false
+  workflow_call:
+    secrets:
+      AWS_ACCESS_KEY_ID:
+        required: true
+      AWS_SECRET_ACCESS_KEY:
+        required: true
+      SCFUZZBENCH_BUCKET:
+        required: true
+      TF_BACKEND_CONFIG:
+        required: true
+      AWS_REGION:
+        required: false
   schedule:
     - cron: "30 * * * *"
 

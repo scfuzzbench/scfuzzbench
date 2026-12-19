@@ -1788,5 +1788,247 @@ class SupersessionMarkerTests(unittest.TestCase):
                 )
 
 
+class AdmissionCleanupRetryTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_module()
+
+    def _write_reservation(self, directory: Path, run_id: str = "gh-200-1") -> Path:
+        path = directory / "reservation.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "run_id": run_id,
+                    "terraform_backend_key": f"runs/{run_id}/terraform.tfstate",
+                    "existing_bucket_name": "bucket",
+                    "scfuzzbench_commit": "a" * 40,
+                    "status": "reserved",
+                }
+            )
+        )
+        return path
+
+    def _active_metadata(self, run_id: str, benchmark_uuid: str) -> dict:
+        return {
+            "run_id": run_id,
+            "terraform_backend_key": f"runs/{run_id}/terraform.tfstate",
+            "existing_bucket_name": "bucket",
+            "scfuzzbench_commit": "b" * 40,
+            "status": "running",
+            "benchmark_uuid": benchmark_uuid,
+            "run_started_at_epoch": 1_000,
+            "timeout_hours": 1,
+            "orphan_after_epoch": 15_400,
+            "updated_at_epoch": 1_050,
+            "instances_per_fuzzer": 1,
+            "fuzzers": ["foundry"],
+        }
+
+    def test_admit_defers_for_non_forced_cleanup_when_completed_run_blocks_slot(self):
+        module = self.module
+        old_uuid = "1" * 32
+        old_meta = self._active_metadata("gh-100-1", old_uuid)
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            reservation = self._write_reservation(temp, "gh-200-1")
+            gh_out = temp / "github_output"
+            args = mock.Mock(
+                bucket="bucket",
+                max_concurrent_runs="1",
+                reservation_file=str(reservation),
+                allow_cleanup_retry=True,
+                now_epoch=5_000,
+                github_output=str(gh_out),
+            )
+
+            def fake_list_keys(_bucket, prefix):
+                if prefix == module.ACTIVE_PREFIX:
+                    return ["run-state/admissions/active/gh-100-1.json"]
+                if prefix == f"logs/gh-100-1/{old_uuid}/":
+                    return [f"logs/gh-100-1/{old_uuid}/i-1-foundry.zip"]
+                return []
+
+            with mock.patch.object(
+                module, "list_s3_keys", side_effect=fake_list_keys
+            ), mock.patch.object(
+                module, "active_benchmark_instances", return_value=[]
+            ), mock.patch.object(
+                module, "_s3_read_json", return_value=old_meta
+            ), mock.patch.object(
+                module, "latest_run_heartbeat_epoch", return_value=None
+            ), mock.patch.object(
+                module, "_s3_write_file"
+            ) as write_file, mock.patch("builtins.print"):
+                rc = module.cmd_admit(args)
+
+            self.assertEqual(0, rc)
+            write_file.assert_not_called()
+            written = gh_out.read_text()
+            self.assertIn("admitted=false", written)
+            self.assertIn("cleanup_needed=true", written)
+            self.assertIn("cleanup_run_ids=gh-100-1", written)
+
+    def test_admit_denies_immediately_when_occupant_is_still_running(self):
+        module = self.module
+        old_uuid = "2" * 32
+        old_meta = self._active_metadata("gh-100-1", old_uuid)
+        active_instances = [
+            {
+                "InstanceId": "i-live",
+                "Tags": [
+                    {"Key": "Project", "Value": "scfuzzbench"},
+                    {"Key": "RunId", "Value": "gh-100-1"},
+                ],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            reservation = self._write_reservation(temp, "gh-200-1")
+            gh_out = temp / "github_output"
+            args = mock.Mock(
+                bucket="bucket",
+                max_concurrent_runs="1",
+                reservation_file=str(reservation),
+                allow_cleanup_retry=True,
+                now_epoch=5_000,
+                github_output=str(gh_out),
+            )
+            with mock.patch.object(
+                module,
+                "list_s3_keys",
+                side_effect=lambda _b, prefix: (
+                    ["run-state/admissions/active/gh-100-1.json"]
+                    if prefix == module.ACTIVE_PREFIX
+                    else []
+                ),
+            ), mock.patch.object(
+                module,
+                "active_benchmark_instances",
+                return_value=active_instances,
+            ), mock.patch.object(
+                module, "_s3_read_json", return_value=old_meta
+            ), mock.patch.object(
+                module, "latest_run_heartbeat_epoch", return_value=4_900
+            ), mock.patch.object(
+                module, "_s3_write_file"
+            ) as write_file, mock.patch("builtins.print"):
+                rc = module.cmd_admit(args)
+
+            self.assertEqual(2, rc)
+            write_file.assert_not_called()
+            written = gh_out.read_text()
+            self.assertIn("admitted=false", written)
+            self.assertIn("cleanup_needed=false", written)
+
+    def test_admit_denies_when_cleanup_cannot_free_enough_capacity(self):
+        module = self.module
+        old_uuid = "3" * 32
+        old_meta = self._active_metadata("gh-100-1", old_uuid)
+        legacy_instances = [
+            {
+                "InstanceId": "i-legacy",
+                "Tags": [{"Key": "Project", "Value": "scfuzzbench"}],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            reservation = self._write_reservation(temp, "gh-200-1")
+            gh_out = temp / "github_output"
+            args = mock.Mock(
+                bucket="bucket",
+                max_concurrent_runs="1",
+                reservation_file=str(reservation),
+                allow_cleanup_retry=True,
+                now_epoch=5_000,
+                github_output=str(gh_out),
+            )
+            with mock.patch.object(
+                module,
+                "list_s3_keys",
+                side_effect=lambda _b, prefix: (
+                    ["run-state/admissions/active/gh-100-1.json"]
+                    if prefix == module.ACTIVE_PREFIX
+                    else [f"logs/gh-100-1/{old_uuid}/i-1-foundry.zip"]
+                ),
+            ), mock.patch.object(
+                module,
+                "active_benchmark_instances",
+                return_value=legacy_instances,
+            ), mock.patch.object(
+                module, "_s3_read_json", return_value=old_meta
+            ), mock.patch.object(
+                module, "latest_run_heartbeat_epoch", return_value=None
+            ), mock.patch.object(
+                module, "_s3_write_file"
+            ) as write_file, mock.patch("builtins.print"):
+                rc = module.cmd_admit(args)
+
+            self.assertEqual(2, rc)
+            write_file.assert_not_called()
+            self.assertIn("cleanup_needed=false", gh_out.read_text())
+
+    def test_admit_retry_without_flag_never_defers_again(self):
+        module = self.module
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            reservation = self._write_reservation(temp, "gh-200-1")
+            gh_out = temp / "github_output"
+            args = mock.Mock(
+                bucket="bucket",
+                max_concurrent_runs="1",
+                reservation_file=str(reservation),
+                allow_cleanup_retry=False,
+                now_epoch=5_000,
+                github_output=str(gh_out),
+            )
+            with mock.patch.object(
+                module,
+                "list_s3_keys",
+                return_value=["run-state/admissions/active/gh-100-1.json"],
+            ), mock.patch.object(
+                module, "active_benchmark_instances", return_value=[]
+            ), mock.patch.object(
+                module, "discover_cleanup_entries"
+            ) as discover, mock.patch.object(
+                module, "_s3_write_file"
+            ) as write_file, mock.patch("builtins.print"):
+                rc = module.cmd_admit(args)
+
+            self.assertEqual(2, rc)
+            discover.assert_not_called()
+            write_file.assert_not_called()
+            self.assertIn("admitted=false", gh_out.read_text())
+            self.assertIn("cleanup_needed=false", gh_out.read_text())
+
+    def test_admit_writes_reservation_and_outputs_on_free_slot(self):
+        module = self.module
+        with tempfile.TemporaryDirectory() as tmp:
+            temp = Path(tmp)
+            reservation = self._write_reservation(temp, "gh-200-1")
+            gh_out = temp / "github_output"
+            args = mock.Mock(
+                bucket="bucket",
+                max_concurrent_runs="1",
+                reservation_file=str(reservation),
+                allow_cleanup_retry=True,
+                now_epoch=5_000,
+                github_output=str(gh_out),
+            )
+            with mock.patch.object(
+                module, "list_s3_keys", return_value=[]
+            ), mock.patch.object(
+                module, "active_benchmark_instances", return_value=[]
+            ), mock.patch.object(
+                module, "_s3_write_file"
+            ) as write_file, mock.patch("builtins.print"):
+                rc = module.cmd_admit(args)
+
+            self.assertEqual(0, rc)
+            self.assertEqual(2, write_file.call_count)
+            written = gh_out.read_text()
+            self.assertIn("admitted=true", written)
+            self.assertIn("cleanup_needed=false", written)
+
+
 if __name__ == "__main__":
     unittest.main()
