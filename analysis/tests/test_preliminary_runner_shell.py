@@ -673,6 +673,108 @@ Path(os.environ["SCFUZZBENCH_TEST_UPLOAD_RECORD"]).write_text(
         )
         self.assertEqual("resistant-group-stopped", result.stdout.strip())
 
+    def test_delayed_campaign_start_still_captures_checkpoint_after_dispatch_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            upload_record = root / "upload.json"
+            upload_helper = root / "record_pinned_upload.py"
+            upload_helper.write_text(
+                """\
+import json
+import os
+from pathlib import Path
+import sys
+import zipfile
+
+
+def value(flag):
+    return sys.argv[sys.argv.index(flag) + 1]
+
+
+source = Path(value("--path"))
+with zipfile.ZipFile(source) as bundle:
+    metadata = json.loads(bundle.read("checkpoint.json"))
+
+Path(os.environ["SCFUZZBENCH_TEST_UPLOAD_RECORD"]).write_text(
+    json.dumps(
+        {
+            "key": value("--key"),
+            "checkpoint": metadata["checkpoint"],
+            "campaign_started_at_epoch": metadata["campaign_started_at_epoch"],
+            "campaign_elapsed_seconds": metadata["campaign_elapsed_seconds"],
+        },
+        sort_keys=True,
+    ),
+    encoding="utf-8",
+)
+""",
+                encoding="utf-8",
+            )
+            result = run_bash(
+                f"""
+                unset SCFUZZBENCH_LOCAL_MODE
+                export SCFUZZBENCH_ROOT={shlex.quote(str(root))}
+                export SCFUZZBENCH_WORKDIR={shlex.quote(str(root / "work"))}
+                export SCFUZZBENCH_LOG_DIR={shlex.quote(str(root / "logs"))}
+                export SCFUZZBENCH_COMMON_SH={shlex.quote(str(COMMON_SH))}
+                export SCFUZZBENCH_SAFE_PATH_OPS={shlex.quote(
+                    str(COMMON_SH.with_name("safe_path_ops.py"))
+                )}
+                export SCFUZZBENCH_PRELIMINARY_SNAPSHOT_SCRIPT={shlex.quote(str(SNAPSHOT_HELPER))}
+                export SCFUZZBENCH_PINNED_UPLOAD_HELPER={shlex.quote(str(upload_helper))}
+                export SCFUZZBENCH_TEST_UPLOAD_RECORD={shlex.quote(str(upload_record))}
+                export SCFUZZBENCH_DISABLE_IMDS_CREDENTIAL_CACHE=1
+                export SCFUZZBENCH_S3_BUCKET=test-bucket
+                export SCFUZZBENCH_RUN_ID=gh-24680-1
+                export SCFUZZBENCH_BENCHMARK_UUID={'a' * 32}
+                export SCFUZZBENCH_FUZZER_KEY=foundry
+                export SCFUZZBENCH_RUN_INDEX=0
+                export SCFUZZBENCH_FUZZER_LABEL=foundry-test
+                export SCFUZZBENCH_INSTANCE_ID=i-0123abcd
+                # 120s timeout with 60s interval, where setup took 118s so
+                # checkpoint 2 falls at run_started + 120s (previously rejected
+                # as >= dispatch + timeout, even though fuzzing just began).
+                export SCFUZZBENCH_TIMEOUT_SECONDS=120
+                export SCFUZZBENCH_PRELIMINARY_INTERVAL_SECONDS=60
+                export SCFUZZBENCH_PRELIMINARY_HELPER_TIMEOUT_SECONDS=30
+                export SCFUZZBENCH_PRELIMINARY_UPLOAD_ATTEMPTS=1
+                export SCFUZZBENCH_PRELIMINARY_UPLOAD_RETRY_SECONDS=0
+                source {shlex.quote(str(COMMON_SH))}
+                prepare_workspace
+                printf 'runner started\n' >"$SCFUZZBENCH_LOG_DIR/runner.log"
+                now_epoch=$(date +%s)
+                export SCFUZZBENCH_RUN_STARTED_AT_EPOCH=$(( now_epoch - 118 ))
+                cleanup_test_loop() {{
+                  stop_preliminary_snapshots 2>/dev/null || true
+                }}
+                trap cleanup_test_loop EXIT
+                start_preliminary_snapshots "$now_epoch"
+                for _ in $(seq 1 400); do
+                  if [[ -s "$SCFUZZBENCH_TEST_UPLOAD_RECORD" \
+                        && ! -e "$SCFUZZBENCH_ROOT/preliminary-checkpoints/active.pid" ]]; then
+                    break
+                  fi
+                  sleep 0.02
+                done
+                [[ -s "$SCFUZZBENCH_TEST_UPLOAD_RECORD" ]]
+                stop_preliminary_snapshots
+                trap - EXIT
+                echo captured-post-setup
+                """,
+                check=False,
+                timeout=20,
+            )
+            self.assertEqual(
+                0,
+                result.returncode,
+                msg=f"stdout={result.stdout!r}\nstderr={result.stderr!r}",
+            )
+            self.assertEqual("captured-post-setup", result.stdout.strip())
+            upload = json.loads(upload_record.read_text(encoding="utf-8"))
+            self.assertEqual(2, upload["checkpoint"])
+            self.assertEqual(2, upload["campaign_elapsed_seconds"])
+            self.assertIn("/snapshots/000002/", upload["key"])
+
 
 if __name__ == "__main__":
     unittest.main()

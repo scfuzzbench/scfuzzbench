@@ -41,6 +41,7 @@ SCFUZZBENCH_PRELIMINARY_INTERVAL_SECONDS=${SCFUZZBENCH_PRELIMINARY_INTERVAL_SECO
 SCFUZZBENCH_PRELIMINARY_SNAPSHOT_SCRIPT=${SCFUZZBENCH_PRELIMINARY_SNAPSHOT_SCRIPT:-${SCFUZZBENCH_ROOT}/preliminary_snapshot.py}
 SCFUZZBENCH_PRELIMINARY_HELPER_TIMEOUT_SECONDS=${SCFUZZBENCH_PRELIMINARY_HELPER_TIMEOUT_SECONDS:-300}
 SCFUZZBENCH_PRELIMINARY_MAX_LATENESS_SECONDS=${SCFUZZBENCH_PRELIMINARY_MAX_LATENESS_SECONDS:-300}
+SCFUZZBENCH_PRELIMINARY_SETUP_GRACE_SECONDS=${SCFUZZBENCH_PRELIMINARY_SETUP_GRACE_SECONDS:-3600}
 SCFUZZBENCH_PRELIMINARY_UPLOAD_ATTEMPTS=${SCFUZZBENCH_PRELIMINARY_UPLOAD_ATTEMPTS:-2}
 SCFUZZBENCH_PRELIMINARY_UPLOAD_RETRY_SECONDS=${SCFUZZBENCH_PRELIMINARY_UPLOAD_RETRY_SECONDS:-5}
 
@@ -1320,6 +1321,7 @@ capture_preliminary_snapshot() (
   set -euo pipefail
   local checkpoint=$1
   local scheduled_at=$2
+  local campaign_started_at="${3:-${SCFUZZBENCH_RUN_STARTED_AT_EPOCH:-}}"
   require_env \
     SCFUZZBENCH_RUN_ID \
     SCFUZZBENCH_RUN_STARTED_AT_EPOCH \
@@ -1388,6 +1390,7 @@ capture_preliminary_snapshot() (
     --safe-path-ops "${SCFUZZBENCH_SAFE_PATH_OPS}" \
     --run-id "${SCFUZZBENCH_RUN_ID}" \
     --run-started-at-epoch "${SCFUZZBENCH_RUN_STARTED_AT_EPOCH}" \
+    --campaign-started-at-epoch "${campaign_started_at:-${SCFUZZBENCH_RUN_STARTED_AT_EPOCH}}" \
     --benchmark-uuid "${SCFUZZBENCH_BENCHMARK_UUID}" \
     --checkpoint "${checkpoint}" \
     --interval-seconds "$(preliminary_snapshot_interval_seconds)" \
@@ -1608,6 +1611,7 @@ preliminary_remove_active_owner_if_matches() {
 preliminary_capture_supervisor() {
   local checkpoint=$1
   local scheduled_at=$2
+  local campaign_started_at="${3:-${SCFUZZBENCH_RUN_STARTED_AT_EPOCH:-}}"
   local supervisor_pid="${BASHPID}"
   local supervisor_start=""
   local worker_pid=""
@@ -1644,7 +1648,7 @@ preliminary_capture_supervisor() {
     fi
   }
   trap preliminary_capture_supervisor_stop TERM INT
-  capture_preliminary_snapshot "${checkpoint}" "${scheduled_at}" &
+  capture_preliminary_snapshot "${checkpoint}" "${scheduled_at}" "${campaign_started_at}" &
   worker_pid=$!
   if ! worker_start=$(preliminary_wait_for_process_start_ticks "${worker_pid}"); then
     local early_status=0
@@ -1726,7 +1730,17 @@ start_preliminary_snapshots() {
     log "Preliminary snapshots require a positive SCFUZZBENCH_TIMEOUT_SECONDS; skipping."
     return 0
   fi
-  local deadline=$((run_started_at + timeout_seconds))
+  local max_setup_grace="${SCFUZZBENCH_PRELIMINARY_SETUP_GRACE_SECONDS:-3600}"
+  if [[ ! "${max_setup_grace}" =~ ^[0-9]+$ ]] || (( max_setup_grace < 0 || max_setup_grace > 3600 )); then
+    max_setup_grace=3600
+  fi
+  local campaign_started_at="${1:-${run_started_at}}"
+  if [[ ! "${campaign_started_at}" =~ ^[0-9]+$ ]] || (( campaign_started_at < run_started_at )); then
+    campaign_started_at="${run_started_at}"
+  elif (( campaign_started_at > run_started_at + max_setup_grace )); then
+    campaign_started_at=$((run_started_at + max_setup_grace))
+  fi
+  local deadline=$((campaign_started_at + timeout_seconds))
   local max_lateness="${SCFUZZBENCH_PRELIMINARY_MAX_LATENESS_SECONDS:-300}"
   if [[ ! "${max_lateness}" =~ ^[0-9]+$ ]] || (( max_lateness < 0 || max_lateness > 900 )); then
     max_lateness=300
@@ -1814,7 +1828,7 @@ start_preliminary_snapshots() {
          SCFUZZBENCH_FRAMEWORK_ROOT_IDENTITY="$5"
          SCFUZZBENCH_LOG_ROOT_ANCHOR="$6"
          SCFUZZBENCH_LOG_ROOT_IDENTITY="$7"
-         preliminary_capture_supervisor "$2" "$3"' \
+         preliminary_capture_supervisor "$2" "$3" "$8"' \
         preliminary-capture \
         "${common_path}" \
         "${checkpoint}" \
@@ -1822,7 +1836,8 @@ start_preliminary_snapshots() {
         "${SCFUZZBENCH_FRAMEWORK_ROOT_ANCHOR}" \
         "${SCFUZZBENCH_FRAMEWORK_ROOT_IDENTITY}" \
         "${SCFUZZBENCH_LOG_ROOT_ANCHOR}" \
-        "${SCFUZZBENCH_LOG_ROOT_IDENTITY}" &
+        "${SCFUZZBENCH_LOG_ROOT_IDENTITY}" \
+        "${campaign_started_at}" &
       capture_pid=$!
       capture_start=$(preliminary_wait_for_process_start_ticks "${capture_pid}") || {
         wait "${capture_pid}" 2>/dev/null || true
@@ -1870,7 +1885,7 @@ start_preliminary_snapshots() {
   fi
   export SCFUZZBENCH_PRELIMINARY_PID="${loop_pid}"
   export SCFUZZBENCH_PRELIMINARY_PID_START_TICKS="${loop_start}"
-  log "Scheduled preliminary snapshots every ${interval}s from run epoch ${run_started_at} (next checkpoint ${checkpoint})."
+  log "Scheduled preliminary snapshots every ${interval}s from run epoch ${run_started_at} (campaign epoch ${campaign_started_at}, deadline ${deadline}, next checkpoint ${checkpoint})."
 }
 
 stop_preliminary_snapshots() {
@@ -2843,7 +2858,7 @@ run_with_timeout() {
     kill_after=300
   fi
   append_runner_command_log "${SCFUZZBENCH_TIMEOUT_SECONDS}" "${kill_after}" "$@" || true
-  start_preliminary_snapshots
+  start_preliminary_snapshots "${run_start}"
   log "Running command with timeout ${SCFUZZBENCH_TIMEOUT_SECONDS}s (grace ${kill_after}s)"
   set +e
   safe_path_operation exec-tee \

@@ -196,5 +196,134 @@ class FinalizedMarkerTests(unittest.TestCase):
         self.assertNotIn("superseded", payload)
 
 
+class PreliminarySetupTimingTests(unittest.TestCase):
+    RUN_ID = "gh-46533193763-1"
+    UUID = "c" * 32
+
+    @classmethod
+    def setUpClass(cls):
+        cls.module = load_module()
+        snap_path = (
+            Path(__file__).resolve().parents[2]
+            / "scripts"
+            / "preliminary_snapshot.py"
+        )
+        spec = importlib.util.spec_from_file_location(
+            "preliminary_snapshot_for_timing_test", snap_path
+        )
+        assert spec is not None and spec.loader is not None
+        snap_mod = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = snap_mod
+        spec.loader.exec_module(snap_mod)
+        cls.snapshot = snap_mod
+
+    def _manifest(self, *, run_started=1_800_000_000, timeout_hours=0.5, interval=900):
+        return {
+            "schema": self.module.RUN_SCHEMA,
+            "run_id": self.RUN_ID,
+            "benchmark_uuid": self.UUID,
+            "run_started_at_epoch": run_started,
+            "timeout_hours": timeout_hours,
+            "instances_per_fuzzer": 1,
+            "fuzzer_keys": ["foundry"],
+            "preliminary": {
+                "enabled": True,
+                "interval_seconds": interval,
+            },
+        }
+
+    def test_discovery_and_verification_allow_checkpoints_within_setup_grace(self):
+        import tempfile
+
+        run_started = 1_800_000_000
+        # 30-minute smoke with 15-minute checkpoints and 22-minute Foundry build:
+        # checkpoint 2 (dispatch+30m) and checkpoint 3 (dispatch+45m) both fall
+        # during live fuzzing (dispatch+22m .. dispatch+52m).
+        manifest = self._manifest(
+            run_started=run_started, timeout_hours=0.5, interval=900
+        )
+        prefix = f"preliminary/{self.RUN_ID}/{self.UUID}"
+        run_key = f"{prefix}/run.json"
+        cp2_key = f"{prefix}/snapshots/000002/foundry-0-i-0123abcd/snapshot.zip"
+        cp3_key = f"{prefix}/snapshots/000003/foundry-0-i-0123abcd/snapshot.zip"
+
+        selected = self.module.select_active_checkpoints(
+            keys=[run_key, cp2_key, cp3_key],
+            manifests={run_key: manifest},
+            now_epoch=run_started + 2150,
+            settle_seconds=300,
+        )
+        self.assertEqual(1, len(selected))
+        self.assertEqual(2, selected[0]["checkpoint"])
+
+        # After timeout + setup grace, discovery stops even without finalized.json.
+        expired = self.module.select_active_checkpoints(
+            keys=[run_key, cp2_key, cp3_key],
+            manifests={run_key: manifest},
+            now_epoch=run_started + 1800 + self.module.MAX_SETUP_GRACE_SECONDS,
+            settle_seconds=300,
+        )
+        self.assertEqual([], expired)
+
+        campaign_started = run_started + 1320
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = root / "logs"
+            logs.mkdir()
+            (logs / "foundry.log").write_text("pulse\n", encoding="utf-8")
+            archive = root / "snapshot.zip"
+            self.snapshot.capture_snapshot(
+                log_dir=logs,
+                archive_path=archive,
+                run_id=self.RUN_ID,
+                run_started_at_epoch=run_started,
+                campaign_started_at_epoch=campaign_started,
+                benchmark_uuid=self.UUID,
+                checkpoint=2,
+                interval_seconds=900,
+                scheduled_at_epoch=run_started + 1800,
+                captured_at_epoch=run_started + 1805,
+                instance_id="i-0123abcd",
+                fuzzer_key="foundry",
+                run_index="0",
+                fuzzer_label="foundry-test",
+                timeout_seconds=1800,
+            )
+            verified = self.module.verify_and_extract_snapshot(
+                archive_path=archive,
+                output_dir=root / "out",
+                run_manifest=manifest,
+                object_key=cp2_key,
+                checkpoint=2,
+            )
+            self.assertEqual(campaign_started, verified["campaign_started_at_epoch"])
+            self.assertEqual(480, verified["campaign_elapsed_seconds"])
+
+        context = {
+            "schema": self.module.SNAPSHOT_SET_SCHEMA,
+            "run_id": self.RUN_ID,
+            "benchmark_uuid": self.UUID,
+            "checkpoint": 2,
+            "campaign_started_at_epoch": campaign_started,
+            "scheduled_at_epoch": run_started + 1800,
+            "scheduled_at_utc": self.module.utc_iso(run_started + 1800),
+            "capture_window_start_epoch": run_started + 1805,
+            "capture_window_end_epoch": run_started + 1805,
+            "as_of_epoch": run_started + 1805,
+            "as_of_utc": self.module.utc_iso(run_started + 1805),
+            "elapsed_seconds": 485,
+            "planned_timeout_seconds": 1800,
+            "expected_snapshots": 1,
+            "present_snapshots": 1,
+            "missing_replicates": [],
+            "incomplete": True,
+            "non_terminal": True,
+            "comparative_decisions_allowed": False,
+            "optional_stopping_allowed": False,
+        }
+        budget = self.module.checkpoint_analysis_budget_hours(manifest, context)
+        self.assertAlmostEqual(480 / 3600, budget)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -243,6 +243,60 @@ class PreliminarySnapshotTests(unittest.TestCase):
                     timeout_seconds=3600,
                 )
 
+    def test_capture_allows_checkpoint_within_post_setup_campaign_window(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            logs = root / "logs"
+            logs.mkdir()
+            (logs / "foundry.log").write_text("pulse\n", encoding="utf-8")
+            archive = root / "snapshot.zip"
+            run_started = 1784419200
+            # Replicate a 30-minute smoke with a 22-minute build and 15-minute
+            # checkpoints: checkpoint 2 is at dispatch+30m, 8m into fuzzing.
+            campaign_started = run_started + 1320
+            scheduled_at = run_started + 1800
+            self.module.capture_snapshot(
+                log_dir=logs,
+                archive_path=archive,
+                run_id="gh-12345-1",
+                run_started_at_epoch=run_started,
+                campaign_started_at_epoch=campaign_started,
+                benchmark_uuid="a" * 32,
+                checkpoint=2,
+                interval_seconds=900,
+                scheduled_at_epoch=scheduled_at,
+                captured_at_epoch=scheduled_at + 4,
+                instance_id="i-0123456789abcdef0",
+                fuzzer_key="foundry",
+                run_index="0",
+                fuzzer_label="foundry-v1",
+                timeout_seconds=1800,
+            )
+            with zipfile.ZipFile(archive) as bundle:
+                metadata = json.loads(bundle.read("checkpoint.json"))
+            self.assertEqual(campaign_started, metadata["campaign_started_at_epoch"])
+            self.assertEqual(480, metadata["campaign_elapsed_seconds"])
+            self.assertEqual(1800, metadata["elapsed_seconds"])
+
+            with self.assertRaisesRegex(ValueError, "setup window"):
+                self.module.capture_snapshot(
+                    log_dir=logs,
+                    archive_path=root / "too-late.zip",
+                    run_id="gh-12345-1",
+                    run_started_at_epoch=run_started,
+                    campaign_started_at_epoch=run_started + 3601,
+                    benchmark_uuid="a" * 32,
+                    checkpoint=5,
+                    interval_seconds=900,
+                    scheduled_at_epoch=run_started + 4500,
+                    captured_at_epoch=run_started + 4500,
+                    instance_id="i-0123456789abcdef0",
+                    fuzzer_key="foundry",
+                    run_index="0",
+                    fuzzer_label="foundry-v1",
+                    timeout_seconds=1800,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

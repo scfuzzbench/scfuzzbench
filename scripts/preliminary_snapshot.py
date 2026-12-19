@@ -23,6 +23,7 @@ COMPONENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 INSTANCE_ID_RE = re.compile(r"^i-[0-9a-f]+$")
 SAFE_LABEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,199}$")
 MAX_CAPTURE_LATENESS_SECONDS = 300
+MAX_SETUP_GRACE_SECONDS = 3600
 MAX_SNAPSHOT_FILES = 512
 MAX_SCANNED_ENTRIES = 4096
 MAX_SNAPSHOT_FILE_BYTES = 512 * 1024 * 1024
@@ -531,6 +532,7 @@ def capture_snapshot(
     run_index: str,
     fuzzer_label: str,
     timeout_seconds: int,
+    campaign_started_at_epoch: int | None = None,
     log_root_anchor: str | None = None,
     log_root_identity: str | None = None,
     framework_root_path: str | None = None,
@@ -557,7 +559,20 @@ def capture_snapshot(
         raise ValueError("scheduled checkpoint is inconsistent")
     if timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be positive")
-    if scheduled_at_epoch >= run_started_at_epoch + timeout_seconds:
+    campaign_start = (
+        run_started_at_epoch
+        if campaign_started_at_epoch in (None, 0)
+        else int(campaign_started_at_epoch)
+    )
+    if not (
+        run_started_at_epoch
+        <= campaign_start
+        <= run_started_at_epoch + MAX_SETUP_GRACE_SECONDS
+    ):
+        raise ValueError("campaign_started_at_epoch is outside the allowed setup window")
+    if scheduled_at_epoch <= campaign_start:
+        raise ValueError("checkpoint must follow campaign start")
+    if scheduled_at_epoch >= campaign_start + timeout_seconds:
         raise ValueError("checkpoint must precede the terminal benchmark deadline")
     if not (
         scheduled_at_epoch
@@ -625,6 +640,7 @@ def capture_snapshot(
             "schema": SCHEMA,
             "run_id": run_id,
             "run_started_at_epoch": run_started_at_epoch,
+            "campaign_started_at_epoch": campaign_start,
             "benchmark_uuid": benchmark_uuid,
             "checkpoint": checkpoint,
             "interval_seconds": interval_seconds,
@@ -633,6 +649,7 @@ def capture_snapshot(
             "captured_at_epoch": captured_at_epoch,
             "captured_at_utc": utc_iso(captured_at_epoch),
             "elapsed_seconds": max(0, scheduled_at_epoch - run_started_at_epoch),
+            "campaign_elapsed_seconds": max(0, scheduled_at_epoch - campaign_start),
             "planned_timeout_seconds": timeout_seconds,
             "complete": False,
             "instance_id": instance_id,
@@ -682,6 +699,7 @@ def main() -> int:
     parser.add_argument("--safe-path-ops", required=True, type=Path)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--run-started-at-epoch", required=True, type=int)
+    parser.add_argument("--campaign-started-at-epoch", type=int, default=0)
     parser.add_argument("--benchmark-uuid", required=True)
     parser.add_argument("--checkpoint", required=True, type=int)
     parser.add_argument("--interval-seconds", required=True, type=int)
@@ -709,6 +727,7 @@ def main() -> int:
         run_index=args.run_index,
         fuzzer_label=args.fuzzer_label,
         timeout_seconds=args.timeout_seconds,
+        campaign_started_at_epoch=args.campaign_started_at_epoch or None,
         log_root_anchor=args.log_root_anchor,
         log_root_identity=args.log_root_identity,
         framework_root_path=args.framework_root_path,
