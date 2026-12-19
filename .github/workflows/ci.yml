@@ -146,6 +146,7 @@ jobs:
             analysis.tests.test_echidna_coverage \
             analysis.tests.test_recon_run_shrink_limit \
             analysis.tests.test_foundry_run_showmap_args \
+            analysis.tests.test_foundry_source_patch \
             analysis.tests.test_medusa_run_config
 
       - name: Validate benchmark manifests
