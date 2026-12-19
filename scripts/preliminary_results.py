@@ -49,6 +49,7 @@ MAX_SNAPSHOT_FILES = 512
 MAX_SNAPSHOT_FILE_BYTES = 512 * 1024 * 1024
 MAX_SNAPSHOT_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
 MAX_CAPTURE_LATENESS_SECONDS = 300
+MAX_SETUP_GRACE_SECONDS = 3600
 MAX_PUBLISHED_FILES = 2_048
 COPY_CHUNK_BYTES = 1024 * 1024
 MAX_LIST_PAGES = 64
@@ -335,7 +336,9 @@ def select_active_checkpoints(
         if not manifest["preliminary"]["enabled"] or (run_id, uuid) in finalized:
             continue
         started = manifest["run_started_at_epoch"]
-        deadline = started + int(manifest["timeout_hours"] * 3600)
+        deadline = (
+            started + int(manifest["timeout_hours"] * 3600) + MAX_SETUP_GRACE_SECONDS
+        )
         if now_epoch < started or now_epoch >= deadline:
             continue
         interval = manifest["preliminary"]["interval_seconds"]
@@ -685,7 +688,28 @@ def verify_and_extract_snapshot(
             raise ValueError("snapshot capture is outside the allowed settle window")
         if metadata.get("captured_at_utc") != utc_iso(captured_at):
             raise ValueError("snapshot captured_at_utc is inconsistent")
-        if expected_schedule >= run_manifest["run_started_at_epoch"] + expected_timeout:
+        raw_campaign_start = metadata.get("campaign_started_at_epoch")
+        if raw_campaign_start is None:
+            campaign_start = run_manifest["run_started_at_epoch"]
+        else:
+            campaign_start = _positive_int(
+                raw_campaign_start, "campaign_started_at_epoch"
+            )
+            if not (
+                run_manifest["run_started_at_epoch"]
+                <= campaign_start
+                <= run_manifest["run_started_at_epoch"] + MAX_SETUP_GRACE_SECONDS
+            ):
+                raise ValueError(
+                    "snapshot campaign_started_at_epoch is outside the allowed setup window"
+                )
+        if expected_schedule <= campaign_start:
+            raise ValueError("snapshot checkpoint precedes campaign start")
+        if "campaign_elapsed_seconds" in metadata and metadata[
+            "campaign_elapsed_seconds"
+        ] != (expected_schedule - campaign_start):
+            raise ValueError("snapshot campaign_elapsed_seconds is inconsistent")
+        if expected_schedule >= campaign_start + expected_timeout:
             raise ValueError("snapshot checkpoint is at or after the terminal deadline")
 
         declared: dict[str, dict] = {}
@@ -843,19 +867,28 @@ def materialize_checkpoint(
         _positive_int(item.get("captured_at_epoch"), "captured_at_epoch")
         for item in captures
     ]
+    campaign_start_epochs = [
+        _positive_int(
+            item.get("campaign_started_at_epoch", manifest["run_started_at_epoch"]),
+            "campaign_started_at_epoch",
+        )
+        for item in captures
+    ]
+    earliest_campaign_start = min(campaign_start_epochs)
     as_of = max(captured_epochs)
     summary = {
         "schema": SNAPSHOT_SET_SCHEMA,
         "run_id": run_id,
         "benchmark_uuid": benchmark_uuid,
         "checkpoint": checkpoint,
+        "campaign_started_at_epoch": earliest_campaign_start,
         "scheduled_at_epoch": scheduled,
         "scheduled_at_utc": utc_iso(scheduled),
         "capture_window_start_epoch": min(captured_epochs),
         "capture_window_end_epoch": as_of,
         "as_of_epoch": as_of,
         "as_of_utc": utc_iso(as_of),
-        "elapsed_seconds": as_of - manifest["run_started_at_epoch"],
+        "elapsed_seconds": max(1, as_of - earliest_campaign_start),
         "planned_timeout_seconds": int(manifest["timeout_hours"] * 3600),
         "expected_snapshots": len(expected),
         "present_snapshots": len(seen_legs),
@@ -921,7 +954,17 @@ def validate_snapshot_set(context: dict) -> dict:
         raise ValueError("snapshot-set capture window is inconsistent")
     if capture_end - capture_start > MAX_CAPTURE_LATENESS_SECONDS:
         raise ValueError("snapshot-set capture window is too wide")
-    if elapsed > planned:
+    raw_campaign_start = context.get("campaign_started_at_epoch")
+    campaign_start: int | None = None
+    if raw_campaign_start is not None:
+        campaign_start = _positive_int(
+            raw_campaign_start, "campaign_started_at_epoch"
+        )
+        if campaign_start >= scheduled:
+            raise ValueError(
+                "snapshot-set campaign_started_at_epoch must precede schedule"
+            )
+    if elapsed > planned + MAX_CAPTURE_LATENESS_SECONDS:
         raise ValueError("preliminary elapsed time cannot exceed the planned budget")
     if context.get("scheduled_at_utc") != utc_iso(scheduled):
         raise ValueError("snapshot-set scheduled_at_utc is inconsistent")
@@ -989,9 +1032,18 @@ def checkpoint_analysis_budget_hours(
     planned_seconds = int(manifest["timeout_hours"] * 3600)
     if context["planned_timeout_seconds"] != planned_seconds:
         raise ValueError("snapshot-set planned timeout disagrees with the run manifest")
-    horizon_seconds = (
-        context["scheduled_at_epoch"] - manifest["run_started_at_epoch"]
+    anchor_epoch = context.get(
+        "campaign_started_at_epoch", manifest["run_started_at_epoch"]
     )
+    if not (
+        manifest["run_started_at_epoch"]
+        <= anchor_epoch
+        <= manifest["run_started_at_epoch"] + MAX_SETUP_GRACE_SECONDS
+    ):
+        raise ValueError(
+            "snapshot-set campaign_started_at_epoch is outside the allowed setup window"
+        )
+    horizon_seconds = context["scheduled_at_epoch"] - anchor_epoch
     if horizon_seconds <= 0 or horizon_seconds >= planned_seconds:
         raise ValueError("checkpoint analysis horizon must be pre-terminal")
     return horizon_seconds / 3600
