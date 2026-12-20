@@ -58,23 +58,21 @@ if [[ -n "${FOUNDRY_TEST_ARGS:-}" ]]; then
   read -r -a extra_args <<< "${FOUNDRY_TEST_ARGS}"
 fi
 
-# Disable forge's corpus persistence unless a showmap/coverage run needs it.
-# Without corpus_dir forge also turns off edge-coverage feedback, not only
-# persistence. At 02c05d97 and earlier pins the in-memory corpus grew without
-# bound when [invariant] corpus_dir was set (every benchmark target sets it): ~450MB/min on the
-# liquity leg (run 1783970022: 32GB c6a.4xlarge exhausted 48 min into the
-# campaign, box livelocked, 3 of 4 instances hard-died) and 23GB/2h on the
-# passing superform leg (run 1783961037). A/B under WSL: corpus on = 7.6GB
-# RSS in 4 min; corpus off = flat 126MB. Dropping the corpus_dir line from the
-# working-copy foundry.toml is the only reliable disable — an empty
-# FOUNDRY_INVARIANT_CORPUS_DIR is rejected by forge test's CLI mapping.
-# Showmap replays need the persisted corpus, so keep it when showmap is
-# enabled — those are opt-in foundry-only coverage runs where the memory
-# ceiling is an accepted risk. SCFUZZBENCH_FOUNDRY_KEEP_CORPUS=1 also
-# preserves it.
+# Preserve forge's [invariant] corpus_dir (and edge-coverage guidance) by
+# default. Earlier pins (02c05d97 / 70bce7cc) suffered unbounded in-memory
+# corpus growth when corpus_dir was set (foundry-rs/foundry#18996); upstream
+# foundry-rs/foundry#19007 keyed edge coverage by bytecode hash instead of
+# address and resolved the OOM leak (validated on 4h c6a.4xlarge runs on both
+# liquity-V2-gov and superform-v2-periphery at 2cebb37b).
+#
+# Setting SCFUZZBENCH_FOUNDRY_KEEP_CORPUS=0 explicitly disables corpus_dir for
+# corpus-off A/B experiments (dropping the corpus_dir line from the working-copy
+# foundry.toml is the only reliable disable because forge rejects an empty
+# FOUNDRY_INVARIANT_CORPUS_DIR). Showmap replays and shared seed corpora still
+# force corpus_dir to stay enabled.
 showmap_enabled="${SCFUZZBENCH_FOUNDRY_SHOWMAP:-0}"
 showmap_enabled_lc=$(printf '%s' "${showmap_enabled}" | tr '[:upper:]' '[:lower:]')
-keep_corpus="${SCFUZZBENCH_FOUNDRY_KEEP_CORPUS:-0}"
+keep_corpus="${SCFUZZBENCH_FOUNDRY_KEEP_CORPUS:-1}"
 if [[ -n "${SCFUZZBENCH_SEED_CORPUS_SOURCE:-}" ]]; then
   keep_corpus=1
   export FOUNDRY_INVARIANT_CORPUS_DIR="${SCFUZZBENCH_CORPUS_DIR}"
@@ -107,6 +105,39 @@ then
 fi
 export FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT="${foundry_shrink_run_limit}"
 log "Foundry inline shrink limit: ${foundry_shrink_run_limit}."
+
+# Cap per-call gas during invariant campaigns (foundry-rs/foundry#18250) while
+# keeping setUp() and target discovery on the target's project gas_limit.
+# Targets such as superform-v2-periphery (gas_limit = u64::MAX) and aave-v4
+# (gas_limit = 2^40) raise project gas_limit so setUp can deploy large systems;
+# under coverage guidance, superform's MockERC4626Tester OOG loop
+# (`while (true) { ++i; }`) deterministically traps all 16 workers within ~5 min
+# until the 4h campaign timeout fires unless campaign calls are capped. 30M gas
+# matches Medusa's transactionGasLimit on Superform/Liquity and never raises a
+# target's lower gas_limit. Set FOUNDRY_INVARIANT_CALL_GAS_LIMIT="" explicitly
+# to opt out and let the target foundry.toml govern campaign calls.
+foundry_call_gas_limit="${FOUNDRY_INVARIANT_CALL_GAS_LIMIT-30000000}"
+if [[ -z "${foundry_call_gas_limit}" ]]; then
+  unset FOUNDRY_INVARIANT_CALL_GAS_LIMIT
+  log "Foundry invariant call gas limit: target default (FOUNDRY_INVARIANT_CALL_GAS_LIMIT explicitly empty)."
+else
+  if ! python3 - "${foundry_call_gas_limit}" <<'PY'
+import sys
+
+raw_limit = sys.argv[1]
+if not raw_limit.isascii() or not raw_limit.isdecimal():
+    raise SystemExit(1)
+value = int(raw_limit)
+if value < 1 or value > 2**64 - 1:
+    raise SystemExit(1)
+PY
+  then
+    log "FOUNDRY_INVARIANT_CALL_GAS_LIMIT must be empty (target default) or an integer in [1, 18446744073709551615]."
+    exit 1
+  fi
+  export FOUNDRY_INVARIANT_CALL_GAS_LIMIT="${foundry_call_gas_limit}"
+  log "Foundry invariant call gas limit: ${foundry_call_gas_limit}."
+fi
 
 # End the campaign from the inside instead of relying on SIGINT: a timed
 # campaign ([invariant] timeout) ends naturally on the campaign thread and

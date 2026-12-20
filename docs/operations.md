@@ -487,9 +487,11 @@ emit named `event: failure` JSON records mid-campaign either way.
 
 The pinned source patch also emits an `event: pulse` JSON record approximately
 every five seconds after a completed invariant run while `--show-progress` is
-active. It preserves the final summary and does not re-enable `corpus_dir`.
-Each pulse carries campaign-wide `total_txs`, `total_gas`, `tps`, and `gps`;
-the `worker` field identifies the worker that won the reporting interval.
+active. It preserves the final summary and leaves corpus selection governed by
+`SCFUZZBENCH_FOUNDRY_KEEP_CORPUS` (now `1` by default, alongside
+`FOUNDRY_INVARIANT_CALL_GAS_LIMIT=30000000`). Each pulse carries campaign-wide
+`total_txs`, `total_gas`, `tps`, and `gps`; the `worker` field identifies the
+worker that won the reporting interval.
 
 ## Re-run A Benchmark
 
