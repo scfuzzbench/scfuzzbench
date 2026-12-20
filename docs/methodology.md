@@ -217,7 +217,7 @@ Optional controls include `EXCLUDE_FUZZERS`, `REPORT_BUDGET`, `REPORT_GRID_STEP_
 ### Function selector sanity checks (`analysis/selector_analytics.py`)
 
 - Selector counts are occurrences in unique saved corpus sequences, not runtime invocation frequencies. Identical serialized sequences are counted once per instance.
-- Echidna and Recon calls are reconstructed from typed corpus entries. Medusa uses its saved ABI signature and calldata. Foundry is parsed only when a persisted Foundry corpus is present; current runs that disable Foundry corpus persistence are reported as `unavailable`, and failure-log selectors are never substituted for corpus data.
+- Echidna and Recon calls are reconstructed from typed corpus entries. Medusa uses its saved ABI signature and calldata. Foundry is parsed whenever a persisted Foundry corpus is present (enabled by default); historical or `SCFUZZBENCH_FOUNDRY_KEEP_CORPUS=0` runs without a persisted Foundry corpus are reported as `unavailable`, and failure-log selectors are never substituted for corpus data.
 - `observed_zero` means a supported, readable corpus was present but contained no calls. It is distinct from `unavailable`, which means selector coverage could not be measured, `malformed`, which means no selector artifact could be safely parsed, and `partial`, which means only part of the corpus was usable.
 - By default, the expected-selector list is a peer-consensus heuristic, not benchmark ground truth. A selector qualifies only when it appears in every available instance of each supporting engine and support spans at least two independent evidence families. Echidna and Recon count as one related typed-corpus family; an unavailable or empty tool never supplies support. Supply a reviewed catalog with `EXPECTED_SELECTORS_JSON=/path/to/selectors.json` when ground-truth expectations are available.
 - Missing selectors from the peer heuristic are informational diagnostics, while gaps against a reviewed explicit catalog are warnings. The report also warns about readable corpora with zero calls, malformed or resource-limited artifacts, and signature/selector mismatches. Tool-specific limitations and expectation provenance remain visible in `REPORT.md` and `selector_summary.json`.
@@ -231,7 +231,7 @@ Optional controls include `EXCLUDE_FUZZERS`, `REPORT_BUDGET`, `REPORT_GRID_STEP_
   digest-verified `fuzzers/foundry/throughput-progress.patch` only at the exact default source pin.
 - The patch changes reporting reachability only. It keeps `--show-progress` (and therefore graceful
   SIGINT/final summaries), automatic invariant workers, the natural campaign timeout, and the
-  corpus-off memory safeguard unchanged.
+  configured corpus/call-gas settings unchanged.
 - `total_txs` counts completed non-discard calls; `total_gas` sums their reported gas. `tps` and
   `gps` are campaign-to-date averages, not instantaneous rates. With multiple invariant workers the
   totals are campaign-wide; the pulse's `worker.id` only identifies the worker that emitted that

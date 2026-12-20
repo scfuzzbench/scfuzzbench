@@ -45,6 +45,7 @@ prepare_workspace() {{
   cat > "${{SCFUZZBENCH_WORKDIR}}/target/foundry.toml" <<'TOML'
 [invariant]
 shrink_run_limit = 100000
+corpus_dir = "corpus/foundry"
 TOML
   SCFUZZBENCH_LOG_ROOT_ANCHOR="${{SCFUZZBENCH_LOG_DIR}}"
   SCFUZZBENCH_LOG_ROOT_IDENTITY="test-log-anchor"
@@ -83,6 +84,8 @@ run_with_timeout() {{
   log_file=$1
   printf '%s\n' "${{FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT-UNSET}}" \
     > "${{SCFUZZBENCH_LOG_DIR}}/foundry-shrink-run-limit.txt"
+  printf '%s\n' "${{FOUNDRY_INVARIANT_CALL_GAS_LIMIT-UNSET}}" \
+    > "${{SCFUZZBENCH_LOG_DIR}}/foundry-call-gas-limit.txt"
   {{
     printf 'RUN'
 {timeout_line}
@@ -117,6 +120,7 @@ class FoundryRunShowmapArgsTests(unittest.TestCase):
                 }
             )
             env.pop("FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT", None)
+            env.pop("FOUNDRY_INVARIANT_CALL_GAS_LIMIT", None)
             if foundry_test_args:
                 env["FOUNDRY_TEST_ARGS"] = foundry_test_args
 
@@ -164,6 +168,7 @@ class FoundryRunShowmapArgsTests(unittest.TestCase):
             }
         )
         env.pop("FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT", None)
+        env.pop("FOUNDRY_INVARIANT_CALL_GAS_LIMIT", None)
         if shrink_limit is not None:
             env["FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT"] = shrink_limit
 
@@ -218,6 +223,116 @@ class FoundryRunShowmapArgsTests(unittest.TestCase):
             self.assertFalse(marker.exists())
             self.assertIsNone(captured)
             self.assertEqual(commands, [])
+
+    def run_with_corpus_and_gas_env(
+        self,
+        *,
+        keep_corpus: str | None = None,
+        showmap: str | None = None,
+        call_gas_limit: str | None = None,
+    ) -> tuple[subprocess.CompletedProcess[bytes], str, str | None, list[str]]:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        tmp_dir = Path(tmp.name)
+        log_dir = tmp_dir / "logs"
+        work_dir = tmp_dir / "work"
+        common_sh = write_common_sh(tmp_dir)
+
+        env = os.environ.copy()
+        env.pop("SCFUZZBENCH_FOUNDRY_KEEP_CORPUS", None)
+        env.pop("SCFUZZBENCH_FOUNDRY_SHOWMAP", None)
+        env.pop("FOUNDRY_INVARIANT_CALL_GAS_LIMIT", None)
+        env.pop("FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT", None)
+        env.update(
+            {
+                "SCFUZZBENCH_COMMON_SH": str(common_sh),
+                "SCFUZZBENCH_WORKDIR": str(work_dir),
+                "SCFUZZBENCH_LOG_DIR": str(log_dir),
+                "FOUNDRY_LABEL": "foundry-master",
+            }
+        )
+        if keep_corpus is not None:
+            env["SCFUZZBENCH_FOUNDRY_KEEP_CORPUS"] = keep_corpus
+        if showmap is not None:
+            env["SCFUZZBENCH_FOUNDRY_SHOWMAP"] = showmap
+        if call_gas_limit is not None:
+            env["FOUNDRY_INVARIANT_CALL_GAS_LIMIT"] = call_gas_limit
+
+        completed = subprocess.run(["bash", str(SCRIPT)], env=env, check=False)
+        foundry_toml = (work_dir / "target" / "foundry.toml").read_text(
+            encoding="utf-8"
+        )
+        captured_path = log_dir / "foundry-call-gas-limit.txt"
+        captured = (
+            captured_path.read_text(encoding="utf-8").strip()
+            if captured_path.exists()
+            else None
+        )
+        commands_path = log_dir / "commands.tsv"
+        commands = (
+            commands_path.read_text(encoding="utf-8").splitlines()
+            if commands_path.exists()
+            else []
+        )
+        return completed, foundry_toml, captured, commands
+
+    def test_corpus_dir_preserved_by_default_and_disabled_on_opt_out(self):
+        completed, foundry_toml, captured, commands = (
+            self.run_with_corpus_and_gas_env()
+        )
+        self.assertEqual(completed.returncode, 0)
+        self.assertIn('corpus_dir = "corpus/foundry"', foundry_toml)
+        self.assertEqual(captured, "30000000")
+        self.assertNotEqual(commands, [])
+
+        completed_off, foundry_toml_off, _, _ = (
+            self.run_with_corpus_and_gas_env(keep_corpus="0")
+        )
+        self.assertEqual(completed_off.returncode, 0)
+        self.assertNotIn("corpus_dir", foundry_toml_off)
+
+        completed_showmap, foundry_toml_showmap, _, _ = (
+            self.run_with_corpus_and_gas_env(keep_corpus="0", showmap="1")
+        )
+        self.assertEqual(completed_showmap.returncode, 0)
+        self.assertIn('corpus_dir = "corpus/foundry"', foundry_toml_showmap)
+
+    def test_call_gas_limit_overrides_and_explicit_empty_opt_out(self):
+        for limit in ("1", "12500000", str(2**64 - 1)):
+            with self.subTest(limit=limit):
+                completed, _, captured, commands = (
+                    self.run_with_corpus_and_gas_env(call_gas_limit=limit)
+                )
+                self.assertEqual(completed.returncode, 0)
+                self.assertEqual(captured, limit)
+                self.assertNotEqual(commands, [])
+
+        completed_empty, _, captured_empty, commands_empty = (
+            self.run_with_corpus_and_gas_env(call_gas_limit="")
+        )
+        self.assertEqual(completed_empty.returncode, 0)
+        self.assertEqual(captured_empty, "UNSET")
+        self.assertNotEqual(commands_empty, [])
+
+    def test_invalid_call_gas_limit_fails_before_forge_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            marker = Path(tmp) / "injected"
+            for limit in (
+                "0",
+                "-1",
+                "1.5",
+                "nope",
+                str(2**64),
+                f"$(touch {marker})",
+            ):
+                with self.subTest(limit=limit):
+                    completed, _, captured, commands = (
+                        self.run_with_corpus_and_gas_env(call_gas_limit=limit)
+                    )
+                    self.assertNotEqual(completed.returncode, 0)
+                    self.assertIsNone(captured)
+                    self.assertEqual(commands, [])
+            self.assertFalse(marker.exists())
 
     def test_showmap_replay_keeps_test_args_but_uses_script_showmap_args(self):
         with tempfile.TemporaryDirectory() as tmp:

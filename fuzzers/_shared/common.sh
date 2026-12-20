@@ -2100,11 +2100,11 @@ install_foundry() {
 
     # Upstream PR #14266 added invariant tx/gas counters, but the pinned source
     # only emits them when the progress UI is disabled and edge coverage is
-    # enabled. The benchmark deliberately keeps --show-progress for graceful
-    # SIGINT summaries and disables corpus persistence to avoid unbounded memory
-    # growth, so apply the narrow scfuzzbench pulse patch at the exact known pin.
-    # Explicit source-ref experiments remain unpatched and are called out in the
-    # benchmark manifest.
+    # enabled. The benchmark keeps --show-progress for graceful SIGINT
+    # summaries (and supports corpus-off A/B runs via
+    # SCFUZZBENCH_FOUNDRY_KEEP_CORPUS=0), so apply the narrow scfuzzbench pulse
+    # patch at the exact known pin. Explicit source-ref experiments remain
+    # unpatched and are called out in the benchmark manifest.
     local throughput_patch="${SCFUZZBENCH_FOUNDRY_SOURCE_PATCH:-}"
     local throughput_patch_ref="2cebb37b3c9a1bde90989cc8baa86dec6ca22a1f"
     local throughput_patch_sha256="a3124a108e16aeed4b1af375114b6fe9168f4c20450507b416f19508044c3a18"

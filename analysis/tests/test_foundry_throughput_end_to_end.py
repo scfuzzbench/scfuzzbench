@@ -71,6 +71,7 @@ class FoundryThroughputEndToEndTests(unittest.TestCase):
                     run_with_timeout() {
                       local log_file=$1
                       shift
+                      printf '%s\\n' "${FOUNDRY_INVARIANT_CALL_GAS_LIMIT-UNSET}" > "${SCFUZZBENCH_LOG_DIR}/foundry-call-gas-limit.txt"
                       printf '%s\\n' "$@" > "${SCFUZZBENCH_LOG_DIR}/foundry-command.txt"
                       cp "${SCFUZZBENCH_TEST_FOUNDRY_OUTPUT}" "${log_file}"
                     }
@@ -80,6 +81,8 @@ class FoundryThroughputEndToEndTests(unittest.TestCase):
             )
 
             env = os.environ.copy()
+            env.pop("SCFUZZBENCH_FOUNDRY_KEEP_CORPUS", None)
+            env.pop("FOUNDRY_INVARIANT_CALL_GAS_LIMIT", None)
             env.update(
                 {
                     "SCFUZZBENCH_COMMON_SH": str(common_sh),
@@ -99,12 +102,16 @@ class FoundryThroughputEndToEndTests(unittest.TestCase):
             workers_index = command.index("--invariant-workers")
             self.assertEqual(command[workers_index + 1], "auto")
 
-            # The memory safeguard remains active; telemetry does not require a
-            # persisted/in-memory coverage-guided corpus.
+            # Edge-coverage guidance (corpus_dir) and the per-call invariant gas
+            # cap are enabled by default after foundry-rs/foundry#19007/#18250.
             foundry_toml = (work_dir / "target" / "foundry.toml").read_text(
                 encoding="utf-8"
             )
-            self.assertNotIn("corpus_dir", foundry_toml)
+            self.assertIn('corpus_dir = "corpus/foundry"', foundry_toml)
+            call_gas_limit = (log_dir / "foundry-call-gas-limit.txt").read_text(
+                encoding="utf-8"
+            ).strip()
+            self.assertEqual(call_gas_limit, "30000000")
 
             foundry_log = log_dir / "foundry.log"
             raw_log = foundry_log.read_text(encoding="utf-8")

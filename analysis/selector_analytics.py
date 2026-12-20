@@ -545,8 +545,9 @@ def _parse_instance(result: InstanceResult) -> None:
         if result.limit_violations:
             result.status = "malformed"
             return
-        # Foundry deliberately disables corpus persistence in the default runner.
-        # No artifact therefore means unavailable telemetry, not an observed zero.
+        # Historical runs and SCFUZZBENCH_FOUNDRY_KEEP_CORPUS=0 runs omit a
+        # persisted Foundry corpus, so missing artifacts mean unavailable
+        # telemetry rather than an observed zero.
         if result.engine == "foundry":
             result.status = "unavailable"
         else:

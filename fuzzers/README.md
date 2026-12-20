@@ -138,8 +138,9 @@ Environment variables:
 - `FOUNDRY_THREADS` (defaults to `SCFUZZBENCH_WORKERS`, passes `--threads` to `forge test`)
 - `FOUNDRY_TEST_ARGS` (passed to `forge test`; scfuzzbench adds `--invariant-workers auto` unless this includes an explicit `--invariant-workers` value)
 - `FOUNDRY_INVARIANT_SHRINK_RUN_LIMIT` (`uint32` invariant shrink attempts; defaults to `1`)
+- `FOUNDRY_INVARIANT_CALL_GAS_LIMIT` (`uint64 >= 1` per-call invariant gas limit via `foundry-rs/foundry#18250`; defaults to `30000000` while keeping `setUp()` on the target's `gas_limit`; set explicitly empty to defer to the target `foundry.toml`)
 - `FOUNDRY_CORPUS_DIR` (optional repo-relative path beneath the cloned target)
-- `SCFUZZBENCH_FOUNDRY_KEEP_CORPUS` (`0` or `1`; preserves the invariant corpus when enabled)
+- `SCFUZZBENCH_FOUNDRY_KEEP_CORPUS` (`0` or `1`; defaults to `1`, preserving `[invariant] corpus_dir` and edge-coverage guidance; set `0` to disable unless showmap or a shared seed corpus is enabled)
 - `SCFUZZBENCH_FOUNDRY_SOURCE_PATCH` (path to the digest-verified throughput pulse patch; cloud and `scripts/local-run.sh` set this automatically for the default pinned source)
 - `SCFUZZBENCH_FOUNDRY_SHOWMAP` (set to `1` to opt in to Foundry showmap replay after the main campaign; disabled by default)
 - `SCFUZZBENCH_FOUNDRY_SHOWMAP_TIMEOUT_SECONDS` (optional timeout override for showmap replay; default is the smaller of the campaign timeout and 1800 seconds)
@@ -147,10 +148,10 @@ Environment variables:
 - `FOUNDRY_SHOWMAP_CORPUS_DIR` (optional `forge test --showmap-corpus-dir` override; when unset, `forge` resolves corpus directories from project config)
 
 The default pinned source is patched narrowly so its existing tx/gas JSON
-pulse is emitted while `--show-progress` remains active and corpus persistence
-remains disabled. The installer verifies both the exact Foundry commit and
-patch digest. Source experiments that resolve away from the exact pin are not
-patched.
+pulse is emitted while `--show-progress` remains active, regardless of whether
+corpus persistence is enabled or disabled. The installer verifies both the exact
+Foundry commit and patch digest. Source experiments that resolve away from the
+exact pin are not patched.
 
 ## Comparable inline shrinking
 
